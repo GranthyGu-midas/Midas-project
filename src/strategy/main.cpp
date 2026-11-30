@@ -58,6 +58,8 @@ void help() {
          "  --user NAME                      Dedicated strategy account (default alice)\n"
          "  --initial-cash USD               Override virtual starting USD balance\n"
          "  --output PATH                    Event JSONL and account summary directory\n"
+         "  --performance-dir PATH           Persistent equity baseline and PnL CSV directory\n"
+         "  --replay-control PATH            Optional local replay lifecycle/time heartbeat\n"
          "  --duration SECONDS               Stop after this wall-clock duration; 0 = Ctrl-C\n"
          "  --verify-only                    Validate local configs without connecting\n"
          "Password: MIDAS_STRATEGY_PASSWORD, configurable password_env, or hidden prompt.\n"
@@ -75,7 +77,8 @@ int main(int argc, char** argv) {
     bool verify = false;
     const std::set<std::string> options{
         "--strategy", "--config", "--publisher-config", "--exchange-config", "--demo-session",
-        "--gateway-host", "--gateway-port", "--user", "--initial-cash", "--output", "--duration"};
+        "--gateway-host", "--gateway-port", "--user", "--initial-cash", "--output", "--duration",
+        "--performance-dir", "--replay-control"};
     for (int i = 1; i < argc; ++i) {
       const std::string flag = argv[i];
       if (flag == "--help") {
@@ -132,6 +135,10 @@ int main(int argc, char** argv) {
           "-" + std::to_string(getpid());
     if (args.contains("--duration"))
       run_options.duration_seconds = integer(args.at("--duration"), 604800);
+    if (args.contains("--performance-dir"))
+      run_options.performance_directory = args.at("--performance-dir");
+    if (args.contains("--replay-control"))
+      run_options.replay_control = args.at("--replay-control");
     if (verify) {
       std::cout << "STRATEGY_CONFIG_READY strategy=" << config.strategy
                 << " products=" << config.products.size() << " initial_cash=" << config.initial_cash

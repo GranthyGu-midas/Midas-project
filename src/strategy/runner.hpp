@@ -9,6 +9,8 @@
 namespace midas::strategy {
 struct RunOptions {
   std::filesystem::path output;
+  std::filesystem::path performance_directory;
+  std::filesystem::path replay_control;
   std::uint64_t duration_seconds = 0;
 };
 

@@ -2,6 +2,8 @@
 
 #include "strategy/feed/subscriber.hpp"
 #include "strategy/gateway.hpp"
+#include "strategy/performance.hpp"
+#include "strategy/replay_control.hpp"
 #include "shared_data/runtime/thread.hpp"
 #include "shared_data/orders/decimal.hpp"
 
@@ -133,13 +135,24 @@ bool fresh(const Observed& observed, const Config& config, Deadline now, Timesta
 }
 
 std::string summary(const Config& config, const Account& account, bool ready,
-                    bool clean, std::uint64_t reconnects) {
+                    bool clean, std::uint64_t reconnects, const ReplayControl& replay,
+                    const PerformanceValue& performance) {
   std::ostringstream out;
   out << std::setprecision(18)
       << "{\"strategy\":" << json(config.strategy) << ",\"user\":" << json(config.user)
       << ",\"reconciled\":" << (ready ? "true" : "false")
       << ",\"clean_stop\":" << (clean ? "true" : "false")
+      << ",\"timestamp_ms\":" << marketlab::orders::unix_ns() / 1000000
       << ",\"cash\":" << account.cash() << ",\"fees\":" << account.fees()
+      << ",\"reserved_cash\":" << account.reserved_cash()
+      << ",\"replay_enabled\":" << (replay.enabled() ? "true" : "false")
+      << ",\"source_ms\":" << replay.source_time() / 1000000
+      << ",\"performance\":{\"initialized\":" << (performance.initialized ? "true" : "false")
+      << ",\"valid\":" << (performance.valid ? "true" : "false")
+      << ",\"initial_equity\":" << performance.initial_equity
+      << ",\"equity\":" << performance.equity << ",\"net_pnl\":" << performance.net_pnl
+      << ",\"hold_pnl\":" << performance.hold_pnl << ",\"fees\":" << performance.fees
+      << ",\"carried_trades\":" << performance.carried_trades << '}'
       << ",\"trades\":" << account.trade_count()
       << ",\"open_orders\":" << account.orders().size()
       << ",\"reconnects\":" << reconnects << ",\"products\":{";
@@ -151,7 +164,34 @@ std::string summary(const Config& config, const Account& account, bool ready,
         << ",\"sold\":" << json(decimal(holding.sold)) << '}';
     first = false;
   }
-  out << "}}";
+  out << "},\"orders\":[";
+  first = true;
+  for (const auto& [id, order] : account.orders()) {
+    out << (first ? "" : ",") << "{\"id\":" << json(std::to_string(id))
+        << ",\"symbol\":" << json(marketlab::orders::fixed_string(order.symbol))
+        << ",\"side\":" << json(order.side == Side::Buy ? "buy" : "sell")
+        << ",\"tif\":" << json(order.timeInForce == TimeInForce::IOC ? "IOC" : "GTC")
+        << ",\"price\":" << json(decimal(order.price))
+        << ",\"original\":" << json(decimal(order.originalQuantity))
+        << ",\"filled\":" << json(decimal(order.filledQuantity))
+        << ",\"remaining\":" << json(decimal(order.remainingQuantity))
+        << ",\"canceled\":" << json(decimal(order.canceledQuantity)) << '}';
+    first = false;
+  }
+  out << "],\"recent_fills\":[";
+  first = true;
+  for (auto it = account.recent_fills().rbegin(); it != account.recent_fills().rend(); ++it) {
+    const auto& trade = *it;
+    out << (first ? "" : ",") << "{\"id\":" << json(std::to_string(trade.tradeId))
+        << ",\"order_id\":" << json(std::to_string(trade.orderId))
+        << ",\"timestamp_ms\":" << trade.timestamp / 1000000
+        << ",\"symbol\":" << json(marketlab::orders::fixed_string(trade.symbol))
+        << ",\"side\":" << json(trade.side == Side::Buy ? "buy" : "sell")
+        << ",\"price\":" << json(decimal(trade.price))
+        << ",\"quantity\":" << json(decimal(trade.quantity)) << '}';
+    first = false;
+  }
+  out << "]}";
   return out.str();
 }
 
@@ -179,6 +219,9 @@ int run(const Config& config,
     log.write(event, detail);
   });
   Feed feed(market);
+  ReplayControl replay(options.replay_control);
+  Performance performance(config, options.performance_directory);
+  std::map<std::string, long double> marks;
   std::map<std::string, std::unique_ptr<Strategy>> strategies;
   std::map<std::uint16_t, bool> available;
   for (const auto& product : config.products)
@@ -198,7 +241,24 @@ int run(const Config& config,
     for (;;) {
       gateway.tick();
       const auto now = Clock::now();
-      if (!stopping && (stop.load() ||
+      const auto wall_time = marketlab::orders::unix_ns();
+      replay.poll(now, wall_time);
+      std::map<std::uint16_t, std::optional<Quote>> quotes;
+      marks.clear();
+      for (const auto& product : config.products) {
+        const auto observed = feed.view(product.id);
+        auto prices = observed.view.snapshot ? quote(*observed.view.snapshot) : std::nullopt;
+        if (!fresh(observed, config, now, wall_time) ||
+            (observed.view.snapshot && observed.view.snapshot->timestamp < replay.market_after()))
+          prices.reset();
+        quotes[product.id] = prices;
+        if (prices)
+          marks[product.symbol] = (static_cast<long double>(prices->bid) + prices->ask) /
+                                 (2 * static_cast<long double>(decimal_scale));
+      }
+      performance.update(account, marks, gateway.ready() &&
+                         (replay.enabled() || performance.value().initialized), wall_time, replay.source_time());
+      if (!stopping && (stop.load() || replay.complete() ||
           (options.duration_seconds && now - started >= std::chrono::seconds(options.duration_seconds)))) {
         stopping = true;
         stop_deadline = now + std::chrono::milliseconds(config.shutdown_timeout_ms);
@@ -215,19 +275,18 @@ int run(const Config& config,
         if (now >= stop_deadline)
           break;
       } else {
-        const auto wall_time = marketlab::orders::unix_ns();
         for (std::size_t offset = 0; offset < config.products.size(); ++offset) {
           const auto index = (next_product + offset) % config.products.size();
           const auto& product = config.products[index];
-          const auto observed = feed.view(product.id);
-          const auto prices = observed.view.snapshot ? quote(*observed.view.snapshot) : std::nullopt;
-          const bool usable = prices && fresh(observed, config, now, wall_time);
-          const bool tradable = usable && gateway.ready();
+          const auto& prices = quotes.at(product.id);
+          const bool usable = prices.has_value();
+          const bool tradable = usable && gateway.ready() && replay.enabled() &&
+                               (options.performance_directory.empty() || performance.value().initialized);
           if (!available.contains(product.id) || available[product.id] != tradable) {
             available[product.id] = tradable;
             log.write(tradable ? "MARKET_READY" : "PAUSED", "symbol=" + product.symbol +
                 (tradable ? " fresh synchronized five-level book" :
-                 " waiting for a usable book and a reconciled Gateway session"));
+                 " waiting for replay, a usable book and a reconciled Gateway session"));
           }
           if (!gateway.ready() || gateway.busy())
             continue;
@@ -237,8 +296,9 @@ int run(const Config& config,
             (void)id;
             if (marketlab::orders::fixed_string(order.symbol) == product.symbol &&
                 order.timeInForce == TimeInForce::GTC &&
-                (!usable || config.strategy != "maker")) {
-              action = cancel(order, usable ? "remove_previous_strategy_quote" : "stale_market");
+                (!usable || !replay.enabled() || config.strategy != "maker")) {
+              action = cancel(order, !replay.enabled() ? "replay_paused" :
+                              usable ? "remove_previous_strategy_quote" : "stale_market");
               break;
             }
           }
@@ -262,7 +322,8 @@ int run(const Config& config,
         }
       }
       if (now >= report_at) {
-        const auto text = summary(config, account, gateway.ready(), false, gateway.reconnects());
+        const auto text = summary(config, account, gateway.ready(), false, gateway.reconnects(),
+                                  replay, performance.value());
         log.write("ACCOUNT", text);
         save_summary(options.output, text);
         report_at = now + std::chrono::seconds(1);
@@ -273,7 +334,10 @@ int run(const Config& config,
     failed = true;
     log.write("ERROR", error.what());
   }
-  const auto text = summary(config, account, gateway.ready(), clean, gateway.reconnects());
+  performance.update(account, marks, gateway.ready() && performance.value().valid,
+                     marketlab::orders::unix_ns(), replay.source_time(), true);
+  const auto text = summary(config, account, gateway.ready(), clean, gateway.reconnects(),
+                            replay, performance.value());
   save_summary(options.output, text);
   log.write(clean ? "STOPPED" : "UNCLEAN_STOP",
       clean ? "All known working orders canceled; positions retained; " + text :

@@ -88,6 +88,14 @@ def stop_strategy(proc, output):
     check(proc.wait(timeout=10) == 0, f"Strategy stop failed: {output}")
     check(state(output)["clean_stop"] and state(output)["open_orders"] == 0,
           "Strategy left unconfirmed orders")
+    report = state(output)
+    check(report["orders"] == [] and report["reserved_cash"] == 0,
+          "Final demo report retained canceled orders or reserved funds")
+    fills = report["recent_fills"]
+    check(len(fills) == min(64, report["trades"]), "Recent fills are not bounded/reconstructed")
+    check(len({item["id"] for item in fills}) == len(fills), "Report contains duplicate own fills")
+    check(all(isinstance(item["id"], str) and isinstance(item["order_id"], str) for item in fills),
+          "Order/trade IDs must stay exact in browser JSON")
 
 
 def multicast(deployment):
