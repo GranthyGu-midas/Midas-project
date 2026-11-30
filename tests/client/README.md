@@ -1,6 +1,6 @@
 # 客户端断线与行情告警测试
 
-`client_reconnect_process` 使用隔离数据与动态 loopback 端口，覆盖交易 CLI、实际 `run_client.sh` 启动器、Gateway、Matching Engine、Publisher 和 32 个品种的行情接收端。
+`client_reconnect_process` 使用隔离数据与动态 loopback 端口，覆盖测试专用交易控制台、`tests/support/run_console.sh` 启动器、Gateway、Matching Engine、Publisher 和 32 个品种的行情接收端。生产环境已使用 `src/strategy/`；控制台仅保留为协议回归工具。
 
 ```sh
 ./tests/build.sh
@@ -10,7 +10,7 @@ ctest --test-dir build/demo-tests --output-on-failure -R '^client_reconnect_proc
 测试分两部分：
 
 - 协议故障注入：服务端收到订单后断开，验证客户端频繁重试、只提示一次、恢复后不重发结果未知的订单；随后反复接受连接和登录，但不发快照结束标记，验证同一次故障仍在 20 秒左右退出。另检查离线下单被拒、离线 `quit` 可用、无效凭据立即失败。
-- 真实进程中断：通过伪终端运行 `run_client.sh`，连续两轮强制终止并重启引擎。每轮验证窗口保留、自动重新登录、Gateway / Publisher / 行情端各只有一条加粗红色警告、持续故障期间不刷屏、恢复通知出现，以及恢复后可正常下单。另核对客户端断线为红色、`ACCEPTED` 关键字为绿色。
+- 真实进程中断：通过伪终端运行 `tests/support/run_console.sh`，连续两轮强制终止并重启引擎。每轮验证窗口保留、自动重新登录、Gateway / Publisher / 行情端各只有一条加粗红色警告、持续故障期间不刷屏、恢复通知出现，以及恢复后可正常下单。另核对客户端断线为红色、`ACCEPTED` 关键字为绿色。
 
 成交查询的显示验证在 `trade_history_process` 中：通过 direct / router 两种路径查询四个分片的完整记录，逐笔对照 API 的时间、方向、商品、数量、价格和成交号，检查连续编号、去重、总数及紫色 `TRADE`，并拒绝包含分片、游标等内部信息的输出。
 

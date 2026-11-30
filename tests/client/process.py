@@ -258,7 +258,7 @@ def engine_outages(binary, root):
         processes.start([binary / "market_gateway", "gateway", "--config", config], "gateway.log")
         processes.start([binary / "market_broadcast", "observe", "--config", publisher_config], "market.log")
         processes.start([binary / "market_broadcast", "publish", "--config", publisher_config], "publisher.log")
-        client = processes.start([ROOT / "src/scripts/run_client.sh", "--build-dir", binary,
+        client = processes.start([ROOT / "tests/support/run_console.sh", "--build-dir", binary,
                                   "--port", gateway, "--user", "Alice"], "client.log", stdin=slave)
         os.close(slave)
         slave = -1
@@ -297,7 +297,7 @@ def engine_outages(binary, root):
         os.write(master, b"quit\n")
         check(client.wait(timeout=3) == 0, "launcher quit failed")
         return {"engine_outage_cycles": 2, "recovery_seconds": measurements,
-                "checks": ["run_client.sh stays alive", "automatic login after real engine restart",
+                "checks": ["test console launcher stays alive", "automatic login after real engine restart",
                            "red warning once per outage", "quiet retries across 32 symbols", "recovery notices", "trading resumes"]}
     finally:
         processes.close()

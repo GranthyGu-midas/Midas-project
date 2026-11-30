@@ -1,5 +1,5 @@
 #include "shared_data/runtime/io.hpp"
-#include "client/recovery.hpp"
+#include "strategy/feed/recovery.hpp"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>

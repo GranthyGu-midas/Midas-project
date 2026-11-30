@@ -1,5 +1,9 @@
 # Four freshly implemented presentation suites; no legacy test targets.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+# Keep the manual console only as a fixture for existing wire-protocol tests.
+add_executable(gateway_client support/order_console.cpp)
+target_link_libraries(gateway_client PRIVATE marketlab_order_link marketlab_runtime)
+target_compile_options(gateway_client PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(chronoflow_core_tests chronoflow/core.cpp)
 target_link_libraries(chronoflow_core_tests PRIVATE midas_chronoflow marketlab_matching_core)
 target_compile_options(chronoflow_core_tests PRIVATE -Wall -Wextra -Wpedantic)
@@ -20,7 +24,7 @@ foreach(component engine gateway publisher integration)
   if(component STREQUAL "engine")
     target_link_libraries(demo_${component}_tests PRIVATE marketlab_matching_core)
   elseif(component STREQUAL "integration")
-    target_link_libraries(demo_${component}_tests PRIVATE marketlab_order_link marketlab_client)
+    target_link_libraries(demo_${component}_tests PRIVATE marketlab_order_link midas_strategy_feed)
   else()
     target_link_libraries(demo_${component}_tests PRIVATE marketlab_order_link marketlab_market_data_link)
   endif()

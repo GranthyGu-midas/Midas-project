@@ -1,7 +1,7 @@
 #include "shared_data/runtime/thread.hpp"
 #include "shared_data/runtime/io.hpp"
 #include "network.hpp"
-#include "client/recovery.hpp"
+#include "strategy/feed/recovery.hpp"
 using namespace demo;
 namespace {
 void check_public(const md::Config& config,unsigned products,unsigned quantity) {

@@ -3,7 +3,7 @@
 #include "shared_data/paths.hpp"
 #include "publisher/publisher.hpp"
 #include "publisher/demo_source.hpp"
-#include "client/market_data.hpp"
+#include "strategy/feed/subscriber.hpp"
 #include "shared_data/console.hpp"
 
 #include <csignal>

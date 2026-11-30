@@ -1,7 +1,6 @@
 #include "shared_data/orders/decimal.hpp"
 #include "shared_data/runtime/io.hpp"
-#include "client/market_data.hpp"
-#include "client/recovery.hpp"
+#include "strategy/feed/subscriber.hpp"
 #include "shared_data/runtime/availability.hpp"
 
 #include <arpa/inet.h>
@@ -195,20 +194,13 @@ class MarketConsole {
         "Feed or snapshot recovery unavailable; displayed prices may be stale");
   }
 
-  void refresh(const Config& config, const MarketRecovery& recovery) {
+  void restored(const std::map<std::uint16_t, MarketView>& views) {
     if (!availability_.active())
       return;
-    for (const auto& [id, name] : config.symbols) {
-      (void)name;
-      if (recovery.view(id).status != SyncStatus::Synced)
-        return;
-    }
     availability_.recovered();
     // Publish one coherent restored view after every configured symbol is ready.
-    for (const auto& [id, name] : config.symbols) {
-      (void)name;
-      print_view("BOOK", id, recovery.view(id));
-    }
+    for (const auto& [id, view] : views)
+      print_view("BOOK", id, view);
   }
 
  private:
@@ -217,6 +209,25 @@ class MarketConsole {
 }
 
 void observe_market(const Config& config, std::size_t count, const std::atomic_bool& stop) {
+  MarketConsole console;
+  std::map<std::uint16_t, MarketView> views;
+  receive_market(config, count, stop, [&](auto event, auto id, const auto& view) {
+    views[id] = view;
+    console.event(event, id, view);
+    if (views.size() == config.symbols.size() &&
+        std::all_of(views.begin(), views.end(), [](const auto& entry) {
+          return entry.second.status == SyncStatus::Synced;
+        }))
+      console.restored(views);
+  });
+}
+
+void receive_market(const Config& config,
+                    std::size_t count,
+                    const std::atomic_bool& stop,
+                    MarketRecovery::Emit emit) {
+  if (!config.multicast && config.receivers.empty())
+    throw std::runtime_error("Market subscription needs a multicast group or UDP receiver");
   auto udp = config.multicast
                  ? join_multicast(*config.multicast)
                  : runtime::bind_udp(config.receivers.front().host, config.receivers.front().port);
@@ -230,11 +241,7 @@ void observe_market(const Config& config, std::size_t count, const std::atomic_b
   std::cout << "Automatic snapshot recovery TCP " << config.query.host << ':' << config.query.port
             << " reorder_wait_ms=" << config.recovery.reorder_wait_ms << '\n'
             << std::flush;
-  MarketConsole console;
-  MarketRecovery recovery(
-      config.symbols, config.recovery, runtime::Clock::now(), [&](auto event, auto id, const auto& view) {
-        console.event(event, id, view);
-      });
+  MarketRecovery recovery(config.symbols, config.recovery, runtime::Clock::now(), std::move(emit));
   std::vector<Query> queries;
   std::size_t received = 0;
   while (!stop.load() && (!count || received < count)) {
@@ -260,7 +267,6 @@ void observe_market(const Config& config, std::size_t count, const std::atomic_b
         queries.emplace_back(
             config.query, *request, now + std::chrono::milliseconds(config.recovery.timeout_ms));
       } catch (const std::exception&) {
-        console.unavailable();
         recovery.failed(*request, now);
       }
     }
@@ -297,7 +303,6 @@ void observe_market(const Config& config, std::size_t count, const std::atomic_b
           recovery.udp(message, runtime::Clock::now());
           ++received;
         } catch (const std::exception&) {
-          console.unavailable();
           std::optional<std::uint16_t> symbol;
           if (size >= 20 && bytes[0] == wire_version)
             symbol = static_cast<std::uint16_t>(bytes[18] | (std::uint16_t(bytes[19]) << 8));
@@ -319,7 +324,6 @@ void observe_market(const Config& config, std::size_t count, const std::atomic_b
           query.done = true;
         }
       } catch (const std::exception&) {
-        console.unavailable();
         recovery.failed(query.request, runtime::Clock::now());
         query.done = true;
       }
@@ -327,7 +331,6 @@ void observe_market(const Config& config, std::size_t count, const std::atomic_b
     std::erase_if(queries, [](const Query& query) {
       return query.done;
     });
-    console.refresh(config, recovery);
   }
 }
 }  // namespace marketlab::md

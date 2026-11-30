@@ -1,3 +1,4 @@
+// Protocol regression fixture; production strategies live in src/strategy.
 #include "shared_data/runtime/io.hpp"
 #include "shared_data/orders/engine_link.hpp"
 #include "shared_data/orders/config.hpp"

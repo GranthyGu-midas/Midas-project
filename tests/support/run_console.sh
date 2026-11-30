@@ -1,5 +1,5 @@
 #!/bin/sh
-# The C++ console reads credentials from the terminal, then owns the TCP session.
+# Interactive protocol regression fixture, excluded from production builds.
 set -eu
 launcher_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 build_dir="$launcher_root/build/bin"
@@ -14,7 +14,7 @@ fail() {
 
 usage() {
   cat <<'HELP'
-Usage: run_client.sh [options]
+Usage: tests/support/run_console.sh [options]
   --host IPv4        Gateway address (default: 127.0.0.1)
   --port PORT        Gateway TCP port (default: 7001)
   --user NAME        Prefill username; password is still prompted without echo

@@ -27,7 +27,7 @@ if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL MARKETLAB_SOURCE_DIR)
   return()
 endif()
 
-add_subdirectory(client)
+add_subdirectory(strategy)
 add_subdirectory(gateway)
 add_subdirectory(matching_engine)
 add_subdirectory(publisher)
