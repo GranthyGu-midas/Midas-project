@@ -1,0 +1,240 @@
+#include "strategy/account.hpp"
+#include "strategy/strategies/strategy.hpp"
+#include "shared_data/orders/decimal.hpp"
+#include "shared_data/orders/engine_link.hpp"
+#include "harness.hpp"
+
+#include <cmath>
+
+namespace {
+using namespace midas::strategy;
+using namespace marketlab::orders;
+using namespace std::chrono_literals;
+
+Quantity units(const std::string& value) {
+  return parse_decimal(value);
+}
+
+Config configuration() {
+  Config config;
+  config.initial_cash = 1000;
+  config.products = {
+      {1, "BTC", units("0.1"), units("1"), units("2"), units("0.3")},
+      {2, "ETH", units("1"), units("2"), units("10"), units("3")}};
+  return config;
+}
+
+void instruments(Account& account) {
+  for (const auto& [symbol, holding] : account.holdings()) {
+    (void)holding;
+    InstrumentInfo info{};
+    put_string(info.symbol, symbol);
+    info.priceTick = units("0.01");
+    info.quantityStep = 1;
+    account.instrument(info);
+  }
+}
+
+Trade fill(TradeId id, Side side, const std::string& quantity, Timestamp timestamp = 1000000000) {
+  Trade trade{};
+  trade.tradeId = id;
+  trade.orderId = 10;
+  put_string(trade.symbol, "BTC");
+  trade.side = side;
+  trade.price = units("100");
+  trade.quantity = units(quantity);
+  trade.timestamp = timestamp;
+  return trade;
+}
+
+OrderState order(OrderId id, Side side, const std::string& price, const std::string& quantity) {
+  OrderState result{};
+  result.orderId = id;
+  put_string(result.symbol, "BTC");
+  result.side = side;
+  result.price = units(price);
+  result.originalQuantity = result.remainingQuantity = units(quantity);
+  result.status = OrderStatus::Accepted;
+  result.timeInForce = TimeInForce::GTC;
+  return result;
+}
+
+Context context(const Config& config, const Account& account, int elapsed_ms, double imbalance = 0) {
+  return {config, account.holding("BTC"), account,
+          {units("99"), units("101"), 8, 2, imbalance},
+          marketlab::runtime::Deadline{} + std::chrono::milliseconds(elapsed_ms),
+          1000000000ULL + static_cast<Timestamp>(elapsed_ms) * 1000000};
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  demo::Suite suite(argc > 1 ? argv[1] : "/tmp/midas-strategy-core");
+  suite.test("Own fills drive inventory; history overlap is deduplicated", [] {
+    const auto config = configuration();
+    Account account(config);
+    instruments(account);
+    account.order(order(10, Side::Buy, "100", "0.2"));
+    demo::require(account.holding("BTC").position == units("1"), "Sending changed inventory");
+    auto trade = fill(123, Side::Buy, "0.05");
+    demo::require(account.fill(trade), "First fill ignored");
+    demo::require(!account.fill(trade), "Duplicate live fill applied");
+    TradeHistoryRecord historical{};
+    historical.tradeId = trade.tradeId;
+    historical.timestamp = trade.timestamp;
+    historical.buyOrderId = trade.orderId;
+    historical.sellOrderId = 20;
+    put_string(historical.symbol, "BTC");
+    put_string(historical.buyer, "alice");
+    put_string(historical.seller, "background");
+    historical.price = trade.price;
+    historical.quantity = trade.quantity;
+    demo::require(!account.fill(historical), "History/live overlap counted twice");
+    demo::require(account.cash() == 995 && account.holding("BTC").position == units("1.05"),
+                  "Incorrect cash/position");
+    account.reset();
+    instruments(account);
+    demo::require(account.fill(historical), "History reconstruction failed");
+    demo::require(account.cash() == 995 && account.trade_count() == 1, "Reconnect doubled assets");
+  });
+  suite.test("Open orders reserve shared cash and inventory; fees are charged once", [] {
+    auto config = configuration();
+    config.initial_cash = 100;
+    config.fee_bps = 10;
+    Account account(config);
+    instruments(account);
+    account.order(order(10, Side::Buy, "100", "0.5"));
+    const auto remaining = account.capacity("ETH", Side::Buy, units("100"));
+    demo::require(remaining == units("0.49900099"), "Cash was not reserved across products");
+    account.order(order(20, Side::Sell, "101", "0.7"));
+    demo::require(account.capacity("BTC", Side::Sell, units("99")) == units("0.3"),
+                  "Sell orders can overspend inventory");
+    account.fill(fill(1, Side::Buy, "0.1"));
+    demo::require(std::abs(account.cash() - 89.99L) < 1e-9L, "Fee/cash mismatch");
+    demo::require(std::abs(account.fees() - 0.01L) < 1e-9L, "Fee mismatch");
+  });
+  suite.test("Maker keeps queue priority and cancels before repricing", [] {
+    const auto config = configuration();
+    Account account(config);
+    instruments(account);
+    auto strategy = make_strategy("maker");
+    auto action = strategy->decide(context(config, account, 0));
+    demo::require(action && action->side == Side::Buy && action->price == units("99"), "Initial bid");
+    auto bid = order(10, Side::Buy, "99", "0.1");
+    account.order(bid);
+    action = strategy->decide(context(config, account, 1000));
+    demo::require(action && action->side == Side::Sell && action->price == units("101"), "Initial ask");
+    account.order(order(20, Side::Sell, "101", "0.1"));
+    demo::require(!strategy->decide(context(config, account, 2000)), "Unchanged quote was requeued");
+    auto changed = context(config, account, 3000);
+    changed.market.bid = units("100");
+    action = strategy->decide(changed);
+    demo::require(action && action->kind == ActionKind::Cancel && action->order_id == 10,
+                  "Price change did not cancel the old bid first");
+    bid.status = OrderStatus::Canceled;
+    bid.canceledQuantity = bid.remainingQuantity;
+    bid.remainingQuantity = 0;
+    account.order(bid);
+    changed.now += 1000ms;
+    action = strategy->decide(changed);
+    demo::require(action && action->kind == ActionKind::New && action->price == units("100"),
+                  "Replacement quote missing");
+  });
+  suite.test("Maker reduction uses filled plus desired remaining; partial fills are not topped up", [] {
+    auto config = configuration();
+    config.products[0].max_position = units("1.1");
+    Account account(config);
+    instruments(account);
+    auto bid = order(10, Side::Buy, "99", "0.1");
+    bid.filledQuantity = units("0.02");
+    bid.remainingQuantity = units("0.08");
+    bid.status = OrderStatus::PartiallyFilled;
+    account.order(bid);
+    account.order(order(20, Side::Sell, "101", "0.1"));
+    account.fill(fill(1, Side::Buy, "0.02"));
+    auto strategy = make_strategy("maker");
+    demo::require(!strategy->decide(context(config, account, 0)), "Partial fill unnecessarily replaced");
+    account.fill(fill(2, Side::Buy, "0.05"));
+    auto action = strategy->decide(context(config, account, 1000));
+    demo::require(action && action->kind == ActionKind::Reduce &&
+                  action->quantity == units("0.05") && action->order_id == 10,
+                  "Reduction target must include 0.02 filled plus 0.03 remaining");
+  });
+  suite.test("TWAP targets actual cumulative buys, skips missed slots and never catches up in a burst", [] {
+    const auto config = configuration();
+    Account account(config);
+    instruments(account);
+    auto strategy = make_strategy("twap");
+    auto action = strategy->decide(context(config, account, 0));
+    demo::require(action && action->tif == TimeInForce::IOC &&
+                  action->quantity == units("0.1") && action->price == units("101"), "Initial TWAP");
+    account.fill(fill(1, Side::Buy, "0.04"));
+    demo::require(!strategy->decide(context(config, account, 9999)), "Early slice");
+    action = strategy->decide(context(config, account, 100000));
+    demo::require(action && action->quantity == units("0.1"), "Missed intervals caused a large catch-up");
+    demo::require(!strategy->decide(context(config, account, 100001)), "Repeated catch-up slice");
+    account.fill(fill(2, Side::Buy, "0.21"));
+    action = strategy->decide(context(config, account, 110000));
+    demo::require(action && action->quantity == units("0.05"), "Target overshoot");
+    account.fill(fill(3, Side::Buy, "0.05"));
+    demo::require(!make_strategy("twap")->decide(context(config, account, 120000)),
+                  "Recreated strategy forgot cumulative target");
+  });
+  suite.test("Five-level imbalance entry, cooldown, partial exit and timeout use only owned exposure", [] {
+    const auto config = configuration();
+    Account account(config);
+    instruments(account);
+    auto strategy = make_strategy("imbalance");
+    demo::require(!strategy->decide(context(config, account, 0, 0.2)), "Weak signal entered");
+    auto action = strategy->decide(context(config, account, 10, 0.6));
+    demo::require(action && action->side == Side::Buy, "Strong signal failed to enter");
+    account.fill(fill(1, Side::Buy, "0.04", 1010000000));
+    demo::require(!strategy->decide(context(config, account, 500, -0.5)), "Cooldown ignored");
+    action = strategy->decide(context(config, account, 1010, -0.5));
+    demo::require(action && action->side == Side::Sell && action->quantity == units("0.04"),
+                  "Sold initial inventory instead of strategy exposure");
+    account.fill(fill(2, Side::Sell, "0.02", 2010000000));
+    action = strategy->decide(context(config, account, 11000, 0.6));
+    demo::require(action && action->quantity == units("0.02") &&
+                  action->reason == "holding_time_limit", "Timeout did not exit partial remainder");
+  });
+  suite.test("Book signal consumes only visible levels and rejects empty/crossed books", [] {
+    marketlab::md::Message book{};
+    book.levels = {{marketlab::md::Side::Buy, units("99"), 6, 1},
+                   {marketlab::md::Side::Buy, units("98"), 2, 1},
+                   {marketlab::md::Side::Sell, units("101"), 2, 1}};
+    auto value = quote(book);
+    demo::require(value && std::abs(value->imbalance - 0.6) < 1e-12 &&
+                  value->bid == units("99"), "Visible-depth signal incorrect");
+    book.levels.back().price = units("99");
+    demo::require(!quote(book), "Crossed quote was usable");
+    book.levels.clear();
+    demo::require(!quote(book), "Empty quote was usable");
+  });
+  suite.test("Configuration and instrument validation reject unsupported values", [] {
+    auto config = configuration();
+    validate(config);
+    config.products[1].id = 1;
+    bool rejected = false;
+    try {
+      validate(config);
+    } catch (const std::exception&) {
+      rejected = true;
+    }
+    demo::require(rejected, "Duplicate publisher symbol accepted");
+    config = configuration();
+    config.products[0].order_quantity = 1;
+    Account account(config);
+    InstrumentInfo info{};
+    put_string(info.symbol, "BTC");
+    info.priceTick = units("0.01");
+    info.quantityStep = units("0.001");
+    rejected = false;
+    try {
+      account.instrument(info);
+    } catch (const std::exception&) {
+      rejected = true;
+    }
+    demo::require(rejected, "Off-step size accepted");
+  });
+  return suite.finish();
+}

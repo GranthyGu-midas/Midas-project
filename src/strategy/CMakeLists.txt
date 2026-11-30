@@ -8,6 +8,8 @@ if(NOT TARGET midas_strategy_feed)
   add_subdirectory(feed)
 endif()
 add_library(midas_strategy STATIC
-  config.cpp account.cpp)
+  config.cpp account.cpp
+  strategies/strategy.cpp strategies/twap.cpp
+  strategies/maker.cpp strategies/imbalance.cpp)
 target_link_libraries(midas_strategy PUBLIC midas_strategy_feed marketlab_order_link)
 target_compile_options(midas_strategy PRIVATE -Wall -Wextra -Wpedantic)
