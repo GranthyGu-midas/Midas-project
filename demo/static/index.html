@@ -48,13 +48,64 @@
 
     <div class="operation-line" role="status"><span id="operation">就绪后点击「开始回放」，导入初始订单簿并按历史时间发送事件。</span><span>FIFO · 5 LEVELS · 200 ms</span></div>
 
+    <section class="strategy-panel panel" aria-label="Strategy experiment">
+      <div class="section-heading">
+        <div><span class="section-number">02</span><h2>策略实验</h2><span class="subtle">STRATEGY RUNNER</span></div>
+        <span id="strategy-status" class="badge">READY</span>
+      </div>
+      <form id="strategy-form">
+        <div class="strategy-controls">
+          <label>待测策略<select id="strategy-kind" data-profile="strategy"><option value="maker">双边做市 · Maker</option><option value="twap">定时买入 · TWAP</option><option value="imbalance">盘口不平衡 · Imbalance</option></select></label>
+          <label>初始现金 · USD<input id="strategy-cash-input" data-profile="initial_cash" inputmode="decimal" required></label>
+          <div class="strategy-actions"><button id="strategy-start" class="primary" type="submit" disabled>启动策略回测</button><button id="strategy-stop" type="button" disabled>停止策略</button></div>
+        </div>
+        <p id="strategy-description" class="strategy-description"></p>
+        <details class="strategy-settings">
+          <summary>初始持仓、订单数量与策略参数</summary>
+          <div id="strategy-product-settings" class="strategy-product-settings"></div>
+          <div id="strategy-timer-settings" class="strategy-timer-settings"></div>
+        </details>
+      </form>
+      <p id="strategy-notice" class="strategy-notice" role="status">直接启动策略回测，或在回放途中加入策略。</p>
+      <div class="account-metrics">
+        <div><span>账户现金 · USD</span><strong id="strategy-cash">—</strong></div>
+        <div><span>买单占用 · USD</span><strong id="strategy-reserved">—</strong></div>
+        <div><span>累计费用 · USD</span><strong id="strategy-fees">—</strong></div>
+        <div><span>自己的成交 / 挂单</span><strong id="strategy-counts">—</strong></div>
+      </div>
+      <div id="strategy-holdings" class="strategy-holdings"></div>
+      <div class="strategy-foot"><span id="strategy-account">独立模拟账户 · alice</span><span id="strategy-report-age">等待账户快照</span></div>
+      <div id="strategy-last-event" class="strategy-last-event mono">策略只使用 Publisher 行情和自己的 Gateway 回报。</div>
+    </section>
+
+    <section class="pnl-panel panel" aria-label="Strategy profit and loss">
+      <div class="section-heading"><div><span class="section-number">PnL</span><h2>策略盈亏曲线</h2><span class="subtle">USD · AFTER FEES</span></div><span id="pnl-status" class="muted">WAITING FOR FIRST MARK</span></div>
+      <div class="account-metrics">
+        <div><span>净盈亏 · USD</span><strong id="pnl-net">—</strong></div>
+        <div><span>账户总资产 · USD</span><strong id="pnl-equity">—</strong></div>
+        <div><span>相对起始总资产</span><strong id="pnl-return">—</strong></div>
+        <div><span>采样最大回撤 · USD</span><strong id="pnl-drawdown">—</strong></div>
+      </div>
+      <div class="pnl-legend"><span class="up">━━ 策略账户净盈亏</span><span>┄┄ 初始持仓不交易</span><span>回放时间 · UTC</span></div>
+      <div id="pnl-chart" class="chart-wrap"><canvas role="img" aria-label="Strategy PnL chart"></canvas><div class="chart-empty">等待初始盘口与账户就绪<span>策略将在历史订单流回放过程中交易</span></div><div class="chart-tooltip" hidden></div></div>
+      <p id="pnl-note" class="pnl-note"></p>
+    </section>
+
     <section class="markets" id="markets" aria-label="BTC and ETH markets"></section>
 
+    <section class="strategy-ledger panel" aria-label="Strategy orders and fills">
+      <div class="section-heading"><div><span class="section-number">03</span><h2>策略订单与成交</h2><span class="subtle">OWN ACCOUNT ONLY</span></div><span id="strategy-ledger-status" class="muted">等待策略</span></div>
+      <div class="strategy-tables">
+        <section><div class="subheading"><h3>当前挂单</h3><span>恢复时从 Gateway 重建</span></div><div class="own-order-row table-head"><span>商品 / 方向</span><span>限价</span><span>已成交</span><span>剩余量</span></div><div id="strategy-orders" class="own-table"></div></section>
+        <section><div class="subheading"><h3>自己的模拟成交</h3><span>最近 64 笔 · 运行时间 UTC</span></div><div class="own-fill-row table-head"><span>时间 / 商品</span><span>方向</span><span>价格</span><span>数量</span></div><div id="strategy-fills" class="own-table"></div></section>
+      </div>
+    </section>
+
     <section class="activity panel">
-      <div class="section-heading"><div><span class="section-number">03</span><h2>运行日志</h2><span class="subtle">CONTROL & RECOVERY</span></div><button id="log-follow" class="text-button" aria-pressed="true">自动滚动：开</button></div>
+      <div class="section-heading"><div><span class="section-number">04</span><h2>运行日志</h2><span class="subtle">CONTROL & RECOVERY</span></div><button id="log-follow" class="text-button" aria-pressed="true">自动滚动：开</button></div>
       <div id="activity-log" class="activity-log" tabindex="0" aria-label="Runtime event log"><div class="log-empty">等待运行事件…</div></div>
     </section>
-    <footer><span>行情：Publisher TCP 快照 · K 线与成交：引擎已持久化记录 · 横轴：源事件时间（UTC）</span><details><summary>运行目录与接口</summary><pre id="session-detail"></pre></details></footer>
+    <footer><span>共享模拟盘口 · 行情：Publisher · K 线：全部已持久化模拟成交，按回放进度时间（UTC）归桶 · 策略成交：Gateway 回报</span><details><summary>运行目录与接口</summary><pre id="session-detail"></pre></details></footer>
   </main>
 
   <template id="asset-template">

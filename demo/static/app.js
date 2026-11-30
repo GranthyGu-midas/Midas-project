@@ -1,4 +1,5 @@
 import { PriceChart } from "./charts.js";
+import { setupStrategy, renderStrategy } from "./strategy.js";
 
 const $ = selector => document.querySelector(selector);
 const number = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
@@ -8,7 +9,7 @@ const time = value => value ? new Date(value).toISOString().slice(11, 19) : "—
 const elapsed = milliseconds => `${String(Math.floor(milliseconds / 60000)).padStart(2, "0")}:${String(Math.floor(milliseconds / 1000) % 60).padStart(2, "0")}`;
 const panels = new Map();
 const labels = { ready: "READY", starting: "CONNECTING", bootstrap: "BOOTSTRAPPING", running: "REPLAYING", waiting: "WAITING FOR RECOVERY", paused: "PAUSED", complete: "COMPLETE", error: "ERROR" };
-const actionNames = { start: "启动回放", pause: "暂停回放", shutdown: "关闭引擎", crash: "强制崩溃", recover: "恢复引擎", restart: "计划重启", new_session: "创建新会话" };
+const actionNames = { start: "启动回放", pause: "暂停回放", shutdown: "关闭引擎", crash: "强制崩溃", recover: "恢复引擎", restart: "计划重启", new_session: "创建新会话", strategy_start: "启动策略并恢复账户", strategy_stop: "停止策略并撤单" };
 let token = null;
 let state = null;
 let pending = false;
@@ -64,7 +65,7 @@ function banner(selector, message) {
   element.hidden = !message;
 }
 
-async function action(name, shard = null) {
+async function action(name, shard = null, strategy = null) {
   if (pending || !token || disconnected) return;
   requestError = null;
   pending = true;
@@ -73,7 +74,7 @@ async function action(name, shard = null) {
     const response = await fetch("/api/action", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Demo-Token": token },
-      body: JSON.stringify({ action: name, shard, speed: Number($("#speed").value) }),
+      body: JSON.stringify({ action: name, shard, speed: Number($("#speed").value), strategy }),
       signal: AbortSignal.timeout(6000),
     });
     const result = await response.json();
@@ -87,6 +88,8 @@ async function action(name, shard = null) {
     if (state) render(state);
   }
 }
+
+setupStrategy(action);
 
 $("#replay-toggle").addEventListener("click", () => {
   const active = state?.processes.chronoflow?.running;
@@ -163,7 +166,7 @@ function renderAsset(asset, dataset, now, busy) {
         const row = document.createElement("div");
         row.className = `trade-row ${trade.side === "buy" ? "up" : trade.side === "sell" ? "down" : ""}`;
         if (previous && index === 0) row.classList.add("new-trade");
-        row.title = `Trade ${trade.id} · aggressor ${trade.side} · quantity ${trade.quantity.toFixed(8)}`;
+        row.title = `Trade ${trade.id} · ${trade.background_only ? "background" : "strategy participation"} · aggressor ${trade.side} · quantity ${trade.quantity.toFixed(8)}`;
         for (const value of [time(trade.time), price(trade.price), quantity(trade.quantity)]) {
           const cell = document.createElement("span");
           cell.textContent = value;
@@ -237,8 +240,8 @@ function render(next) {
   $("#replay-toggle").textContent = active ? "暂停回放" : state.q.state === "ready" && !hasImported ? "开始回放" : "继续回放";
   $("#replay-toggle").disabled = busy || disconnected || state.q.state === "complete" || !!state.transition;
   $("#new-session").disabled = busy || disconnected;
-  $("#speed").disabled = active || busy || disconnected;
-  if (active) $("#speed").value = String(state.q.speed);
+  $("#speed").disabled = active || busy || disconnected || state.strategy?.configured;
+  if (active || state.strategy?.configured) $("#speed").value = String(state.q.speed);
   const events = state.assets.reduce((sum, asset) => sum + asset.events, 0);
   const bootstrap = state.assets.reduce((sum, asset) => sum + asset.bootstrap, 0);
   const trades = state.assets.reduce((sum, asset) => sum + asset.market.trade_count, 0);
@@ -265,7 +268,7 @@ function render(next) {
   const observationErrors = state.assets.filter(asset => asset.online && asset.feed_error)
     .map(asset => `${asset.symbol} 观测失败：${asset.feed_error}`).join("；");
   banner("#error-banner", state.error || requestError || observationErrors);
-  $("#services").replaceChildren(...[["router", "Router"], ["gateway", "Gateway"], ["publisher", "Publisher"], ["chronoflow", "ChronoFlow"]].map(([key, name]) => {
+  $("#services").replaceChildren(...[["router", "Router"], ["gateway", "Gateway"], ["publisher", "Publisher"], ["chronoflow", "ChronoFlow"], ["strategy", "Strategy"]].map(([key, name]) => {
     const element = document.createElement("span");
     element.className = "service";
     const dot = document.createElement("span");
@@ -275,6 +278,7 @@ function render(next) {
     return element;
   }));
   for (const asset of state.assets) renderAsset(asset, state.dataset, state.now, busy);
+  renderStrategy(state, busy, disconnected);
   renderLogs(state.logs);
   $("#session-detail").textContent = `${state.session}\nRouter :${state.ports.router_port} · Gateway :${state.ports.gateway_port}\nPublisher TCP :${state.ports.query_port} · UDP 239.10.10.1:${state.ports.multicast_port}\n${state.dataset.name}`;
 }
