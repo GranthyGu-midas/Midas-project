@@ -1,10 +1,12 @@
 #include "strategy/account.hpp"
+#include "strategy/performance.hpp"
 #include "strategy/strategies/strategy.hpp"
 #include "shared_data/orders/decimal.hpp"
 #include "shared_data/orders/engine_link.hpp"
 #include "harness.hpp"
 
 #include <cmath>
+#include <fstream>
 
 namespace {
 using namespace midas::strategy;
@@ -69,6 +71,34 @@ Context context(const Config& config, const Account& account, int elapsed_ms, do
 
 int main(int argc, char** argv) {
   demo::Suite suite(argc > 1 ? argv[1] : "/tmp/midas-strategy-core");
+  const auto evidence = std::filesystem::path(argc > 1 ? argv[1] : "/tmp/midas-strategy-core");
+  suite.test("PnL includes starting inventory and fees without double-counting reserved cash", [&] {
+    auto config = configuration();
+    config.fee_bps = 10;
+    Account account(config);
+    instruments(account);
+    const auto directory = evidence / ("performance-" + std::to_string(unix_ns()));
+    Performance performance(config, directory);
+    std::map<std::string, long double> marks{{"BTC", 100}, {"ETH", 50}};
+    performance.update(account, marks, true, 1000000000, 10000000000);
+    demo::require(performance.value().initial_equity == 1200 && performance.value().net_pnl == 0,
+                  "Starting crypto inventory was omitted from the baseline");
+    account.order(order(10, Side::Buy, "100", "0.2"));
+    performance.update(account, marks, true, 1200000000, 10200000000);
+    demo::require(performance.value().net_pnl == 0, "Reserved cash was subtracted twice");
+    account.fill(fill(1, Side::Buy, "0.1"));
+    marks["BTC"] = 110;
+    performance.update(account, marks, true, 1400000000, 10400000000);
+    demo::require(std::abs(performance.value().net_pnl - 10.99L) < 1e-9L &&
+                  performance.value().hold_pnl == 10, "Incorrect fee-inclusive mark-to-market PnL");
+    Performance resumed(config, directory);
+    resumed.update(account, marks, true, 1600000000, 10600000000);
+    demo::require(std::abs(resumed.value().net_pnl - 10.99L) < 1e-9L &&
+                  resumed.value().initial_equity == 1200, "Resume reset the PnL baseline");
+    marks.erase("ETH");
+    resumed.update(account, marks, true, 1800000000, 10800000000);
+    demo::require(!resumed.value().valid, "Missing quote produced a valid portfolio mark");
+  });
   suite.test("Own fills drive inventory; history overlap is deduplicated", [] {
     const auto config = configuration();
     Account account(config);
