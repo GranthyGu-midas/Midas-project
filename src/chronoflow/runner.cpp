@@ -131,7 +131,7 @@ void replay(Connection& connection, const Bundle& bundle, const RunOptions& opti
     return static_cast<std::uint64_t>(static_cast<long double>(historical_ns) / options.speed);
   };
   std::cout << "CHRONOFLOW_REPLAY_STARTED offset_ns=" << offset << " speed=" << options.speed
-            << " session=" << state.sessions << std::endl;
+            << " session=" << state.sessions << " anchor_monotonic_ns=" << anchor << std::endl;
   if (resumed)
     std::cout << "CHRONOFLOW_RESUMED source_offset_ns=" << offset
               << " durable_prefixes_verified=true" << std::endl;

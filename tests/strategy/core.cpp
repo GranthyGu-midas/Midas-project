@@ -1,5 +1,6 @@
 #include "strategy/account.hpp"
 #include "strategy/performance.hpp"
+#include "strategy/replay_control.hpp"
 #include "strategy/strategies/strategy.hpp"
 #include "shared_data/orders/decimal.hpp"
 #include "shared_data/orders/engine_link.hpp"
@@ -98,6 +99,28 @@ int main(int argc, char** argv) {
     marks.erase("ETH");
     resumed.update(account, marks, true, 1800000000, 10800000000);
     demo::require(!resumed.value().valid, "Missing quote produced a valid portfolio mark");
+  });
+  suite.test("Replay lifecycle rejects missing or stale heartbeats and preserves source time", [&] {
+    const auto path = evidence / ("control-" + std::to_string(unix_ns()));
+    ReplayControl control(path);
+    const auto now = marketlab::runtime::Deadline{};
+    control.poll(now, 1000000000);
+    demo::require(!control.enabled(), "Missing coordinator enabled trading");
+    {
+      std::ofstream output(path);
+      output << "MIDAS_REPLAY 1 1000000000 1 0 123456789 1000000000\n";
+    }
+    control.poll(now + 100ms, 1100000000);
+    demo::require(control.enabled() && control.source_time() == 123456789,
+                  "Active replay was not enabled");
+    control.poll(now + 2s, 3000000000);
+    demo::require(!control.enabled(), "Stale coordinator kept trading enabled");
+    {
+      std::ofstream output(path);
+      output << "MIDAS_REPLAY 1 3100000000 0 1 223456789 1000000000\n";
+    }
+    control.poll(now + 2100ms, 3100000000);
+    demo::require(control.complete() && !control.enabled(), "Replay completion did not stop decisions");
   });
   suite.test("Own fills drive inventory; history overlap is deduplicated", [] {
     const auto config = configuration();
