@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c1218">
+  <title>Midas · Replay Lab</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Midas Replay Lab">
+      <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <path d="M4 25V7l12 12L28 7v18M4 7l12 12L28 7" stroke="currentColor" stroke-width="3"/>
+      </svg>
+      <span>MIDAS</span><span class="brand-divider"></span><span class="brand-subtitle">Replay Lab</span>
+    </a>
+    <div class="service-list" id="services" aria-label="Service status"></div>
+    <div class="local-label"><span class="status-dot"></span> LOCAL SIMULATION</div>
+  </header>
+
+  <main>
+    <section class="intro">
+      <div><div class="eyebrow">MARKET MICROSTRUCTURE / 01</div><h1>Replay. Observe. Recover.</h1></div>
+      <div class="source-info"><span class="source-tag">ChronoFlow</span><span id="source-window">正在连接本地引擎…</span></div>
+    </section>
+
+    <div id="connection-banner" class="banner warning" role="status" hidden></div>
+    <div id="error-banner" class="banner error" role="alert" hidden></div>
+
+    <section class="transport panel" aria-label="Replay controls">
+      <div class="transport-controls">
+        <button class="primary" id="replay-toggle" disabled>开始回放</button>
+        <label class="speed-label" for="speed">速度</label>
+        <select id="speed" aria-label="Replay speed"><option value="0.5">0.5×</option><option value="1" selected>1× 实时</option><option value="2">2×</option><option value="5">5×</option></select>
+        <button id="new-session" title="保留当前会话数据，创建全新回放">新会话</button>
+      </div>
+      <div class="replay-progress">
+        <div class="progress-heading"><span id="q-state" class="state-label">READY</span><span class="mono" id="source-clock">00:00 / 05:00</span></div>
+        <progress id="progress" max="100" value="0" aria-label="Durable replay progress"></progress>
+        <div class="progress-foot"><span id="progress-caption">等待导入初始订单簿</span><span id="progress-percent" class="mono">0.0%</span></div>
+      </div>
+      <div class="transport-metric"><span class="metric-label">已落盘事件</span><strong id="event-count">—</strong><span id="event-total" class="muted mono">/ —</span></div>
+      <div class="transport-metric"><span class="metric-label">实际成交</span><strong id="trade-count">—</strong><span class="muted">两商品合计</span></div>
+    </section>
+
+    <div class="operation-line" role="status"><span id="operation">就绪后点击「开始回放」，导入初始订单簿并按历史时间发送事件。</span><span>FIFO · 5 LEVELS · 200 ms</span></div>
+
+    <section class="markets" id="markets" aria-label="BTC and ETH markets"></section>
+
+    <section class="activity panel">
+      <div class="section-heading"><div><span class="section-number">03</span><h2>运行日志</h2><span class="subtle">CONTROL & RECOVERY</span></div><button id="log-follow" class="text-button" aria-pressed="true">自动滚动：开</button></div>
+      <div id="activity-log" class="activity-log" tabindex="0" aria-label="Runtime event log"><div class="log-empty">等待运行事件…</div></div>
+    </section>
+    <footer><span>行情：Publisher TCP 快照 · K 线与成交：引擎已持久化记录 · 横轴：源事件时间（UTC）</span><details><summary>运行目录与接口</summary><pre id="session-detail"></pre></details></footer>
+  </main>
+
+  <template id="asset-template">
+    <article class="asset panel">
+      <div class="asset-heading">
+        <div class="asset-name"><span class="coin-icon"></span><div><h2 class="symbol"></h2><span class="asset-description"></span></div></div>
+        <div class="asset-price"><strong class="last-price mono">—</strong><span class="price-change mono">等待成交</span></div>
+        <span class="feed-badge badge">WAITING</span>
+      </div>
+      <div class="asset-stats"><span>成交量 <b class="volume mono">—</b></span><span>成交数 <b class="fills mono">0</b></span><span>源时间 <b class="source-time mono">—</b></span></div>
+      <div class="chart-toolbar"><div class="segmented" aria-label="Chart type"><button data-chart="candles" class="selected" aria-pressed="true">K 线</button><button data-chart="line" aria-pressed="false">走势</button></div><div class="chart-note">模拟成交 <span class="interval-label">5s</span></div><select class="interval" aria-label="Candle interval"><option value="1000">1s</option><option value="5000" selected>5s</option><option value="10000">10s</option></select></div>
+      <div class="chart-wrap"><canvas class="chart" role="img" aria-label="Simulated trade price chart"></canvas><div class="chart-empty">开始回放后，展示实际撮合生成的 K 线<span>不使用历史参考成交填充图表</span></div><div class="chart-tooltip" hidden></div></div>
+      <div class="market-details">
+        <section class="book-section"><div class="subheading"><h3>Order book</h3><span>五档盘口</span></div><div class="table-head book-row"><span>价格 (USD)</span><span>数量</span><span>累计</span></div><div class="asks"></div><div class="book-middle"><strong class="mid-price mono">—</strong><span class="book-age">等待快照</span></div><div class="bids"></div><div class="book-footer"><span>买单深度</span><span class="book-ratio">—</span><span>卖单深度</span></div><div class="depth-ratio"><span></span></div></section>
+        <section class="tape-section"><div class="subheading"><h3>Recent trades</h3><span class="trade-live">已落盘</span></div><div class="table-head trade-row"><span>时间 (UTC)</span><span>价格</span><span>数量</span></div><div class="trade-tape"><div class="empty-table">尚无模拟成交</div></div></section>
+      </div>
+      <section class="engine-section" aria-label="Shard controls">
+        <div class="engine-heading"><div><span class="engine-dot status-dot"></span><strong class="engine-name"></strong><span class="engine-slot mono">A</span><span class="engine-phase">STARTING</span></div><span class="commit-label mono">commit —</span></div>
+        <div class="engine-progress"><span class="import-count">已导入 0 个事件</span><span class="recovery-point" title="ChronoFlow 最近一次握手确认的恢复位置">恢复点 —</span></div>
+        <div class="engine-buttons"><button data-action="shutdown" title="SIGTERM：正常关闭当前 shard，保留数据">关闭引擎</button><button data-action="crash" class="danger" title="SIGKILL：强制终止当前 shard，测试日志恢复">强制崩溃</button><button data-action="recover" title="从同一数据目录恢复，ChronoFlow 自动续传">恢复引擎</button><button data-action="restart" class="restart" title="执行真实 A/B 计划重启：复制、追赶、切换">计划重启 <span aria-hidden="true">↻</span></button></div>
+      </section>
+    </article>
+  </template>
+</body>
+</html>
