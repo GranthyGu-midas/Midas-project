@@ -60,7 +60,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, result)
             return
         files = {"/": "index.html", "/index.html": "index.html", "/styles.css": "styles.css",
-                 "/app.js": "app.js", "/charts.js": "charts.js", "/favicon.svg": "favicon.svg"}
+                 "/app.js": "app.js", "/charts.js": "charts.js", "/strategy.js": "strategy.js", "/pnl.js": "pnl.js",
+                 "/favicon.svg": "favicon.svg"}
         if path not in files:
             self.reply(404, {"error": "Not found"})
             return
@@ -85,10 +86,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Expected a JSON object")
             path = urlsplit(self.path).path
             if path == "/api/shutdown":
-                self.reply(202, {"ok": True, "message": "Stopping; session data is retained"})
+                self.reply(202, {"ok": True, "message": "Stopping; session data is retained",
+                                 "session": str(self.server.app.session)})
                 self.server.stopping.set()
             elif path == "/api/action":
-                self.server.app.submit(request.get("action"), request.get("shard"), request.get("speed"))
+                self.server.app.submit(request.get("action"), request.get("shard"),
+                                       request.get("speed"), request.get("strategy"))
                 self.reply(202, {"ok": True})
             else:
                 self.reply(404, {"error": "Unknown endpoint"})

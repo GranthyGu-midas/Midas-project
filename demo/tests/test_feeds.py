@@ -61,7 +61,7 @@ class FeedTests(unittest.TestCase):
                 self.assertEqual(bundle.progress(2, 8), (2, 2))
                 record = bundle.record(5)
                 trade = TRADE.pack(1, 888, b"BTC", 10100000000, 100000000,
-                                   record[3], (1 << 48) | (1 << 47) | 2, b"buyer", b"seller")
+                                   record[3], (1 << 48) | (1 << 47) | 2, b"q_btc_buy", b"q_btc_sell")
                 data = frame(1, 5, 5, record[1], bundle.dataset, trade, 1)
                 for name in ("A", "B"):
                     folder = root / name / "shard-1/trades"
@@ -80,6 +80,27 @@ class FeedTests(unittest.TestCase):
                 self.assertEqual(reader.input, 5)
                 self.assertEqual(reader.poll(root / "B", status), [])
                 self.assertEqual(reader.input, 5)
+            finally:
+                bundle.close()
+
+    def test_strategy_fill_cannot_inherit_the_previous_q_order_aggressor(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture_module.fixture(root / "bundle")
+            bundle = Bundle(root / "bundle")
+            try:
+                record = bundle.record(5)
+                trade = TRADE.pack(1, 1234567890, b"BTC", 10100000000, 100000000,
+                                   record[3], 42, b"q_btc_buy", b"alice")
+                data = frame(1, 6, 5, record[1], bundle.dataset, trade, 1)
+                path = root / "engine/shard-1/trades"
+                path.mkdir(parents=True)
+                (path / "trades.log").write_bytes(data)
+                result = JournalReader(bundle, 1).poll(root / "engine", {"seq": 6, "trade_end": len(data)})
+                self.assertEqual(result[0]["side"], "unknown")
+                self.assertFalse(result[0]["background_only"])
+                self.assertEqual(result[0]["time"], record[1] // 1000000)
+                self.assertEqual(result[0]["wall_time"], 1234)
             finally:
                 bundle.close()
 

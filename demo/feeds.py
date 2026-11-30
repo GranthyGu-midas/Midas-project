@@ -47,6 +47,7 @@ class Bundle:
     def __init__(self, path):
         self.path = Path(path).resolve()
         self.manifest = json.loads((self.path / "manifest.json").read_text())
+        self.actors = {actor["name"] for actor in self.manifest.get("actors", [])}
         self.dataset = bytes.fromhex(self.manifest["dataset_id"])
         self.start = int(self.manifest["start_ns"])
         self.duration = int(self.manifest["duration_ns"])
@@ -224,11 +225,15 @@ class JournalReader:
                         raise ValueError("Trade journal dataset mismatch")
                     record = self.bundle.record(frame["input"])
                     for row in TRADE.iter_unpack(frame["payload"]):
-                        trade_id, wall_ns, symbol, price, quantity, buy, sell, _, _ = row
+                        trade_id, wall_ns, symbol, price, quantity, buy, sell, buyer, seller = row
                         if trade_id <= self.last_trade:
                             continue
                         side = "unknown"
-                        if record and record[9] == 1:
+                        background = all(name.split(b"\0", 1)[0].decode() in self.bundle.actors
+                                         for name in (buyer, seller))
+                        # Strategy trades inherit the last Q watermark. Matching a resting Q
+                        # order ID does not establish which participant was the aggressor.
+                        if background and record and record[9] == 1:
                             if record[3] == buy and record[10] == 1:
                                 side = "buy"
                             elif record[3] == sell and record[10] == 2:
@@ -241,6 +246,7 @@ class JournalReader:
                             "price": price / 100_000_000,
                             "quantity": quantity / 100_000_000,
                             "side": side,
+                            "background_only": background,
                         })
                         self.last_trade = trade_id
                     self.trade_offset = source.tell()

@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import uuid
 
 from feeds import Bundle, JournalReader, MarketView, snapshot
+from strategy import StrategySession, validate as validate_strategy
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,7 +47,8 @@ class DemoCluster(cluster_module.Cluster):
 
 
 class Application:
-    ACTIONS = {"start", "pause", "shutdown", "crash", "recover", "restart", "new_session"}
+    ACTIONS = {"start", "pause", "shutdown", "crash", "recover", "restart", "new_session",
+               "strategy_start", "strategy_stop"}
 
     def __init__(self, args):
         self.args = args
@@ -67,6 +69,11 @@ class Application:
         self.q_state = "ready"
         self.speed = args.speed
         self.report = None
+        self.strategy = None
+        self.replay_anchor = None
+        self.replay_offset = 0
+        self.replay_cursor = 0
+        self.market_after = 0
         self.assets = {}
         self.bundle = Bundle(args.bundle)
         self.runtime = args.runtime_dir.resolve()
@@ -74,7 +81,7 @@ class Application:
         self.console_color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
         cluster_module.log = self.cluster_log
         for name in ("market_matching_engine", "market_engine_router", "market_gateway",
-                     "market_broadcast", "market_chronoflow"):
+                     "market_broadcast", "market_chronoflow", "market_strategy"):
             if not os.access(args.build_dir / name, os.X_OK):
                 raise ValueError(f"Missing {name} in {args.build_dir}; run bash src/scripts/build.sh")
 
@@ -102,13 +109,14 @@ class Application:
                   for key, value in fields.items()}
         self.event("cluster", event + " " + " ".join(f"{k}={v}" for k, v in values.items()), level)
 
-    def spawn(self, name, arguments, log_dir=None):
+    def spawn(self, name, arguments, log_dir=None, environment=None):
         log_dir = log_dir or self.session / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
         path = log_dir / f"{name}-{time.time_ns()}.log"
         process = subprocess.Popen(list(map(str, arguments)), cwd=ROOT,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   text=True, encoding="utf-8", errors="replace", bufsize=1)
+                                   text=True, encoding="utf-8", errors="replace", bufsize=1,
+                                   env=environment)
         with self.lock:
             self.processes[name] = process
 
@@ -126,6 +134,19 @@ class Application:
                         level = "success"
                     if name == "chronoflow":
                         self.q_message(line)
+                    if name == "strategy":
+                        with self.lock:
+                            self.strategy.message(line)
+                        if line.startswith("ACCOUNT "):
+                            continue  # Structured reports drive the account panel; keep full stdout on disk.
+                        if line.startswith(("STOPPED ", "UNCLEAN_STOP ")):
+                            line = line.split("; {")[0] + "\n"
+                        if line.startswith(("DISCONNECTED ", "UNCLEAN_STOP ")):
+                            level = "error"
+                        elif line.startswith(("READY ", "FILL ", "STOPPED ")):
+                            level = "success"
+                        elif line.startswith(("REJECTED ", "STOPPING ")):
+                            level = "warning"
                     if name == "publisher" and "Published index=" in line:
                         index = re.search(r"Published index=(\d+)", line)
                         if index and int(index.group(1)) % 50:
@@ -136,7 +157,9 @@ class Application:
             with self.lock:
                 current = self.processes.get(name) is process
                 if current and name == "chronoflow" and self.q_state != "complete":
+                    self.replay_cursor = self.replay_time()
                     self.q_state = "paused" if code in (0, 130, -15) else "error"
+                    self.write_replay_control()
             self.event(name, f"PROCESS_EXIT pid={process.pid} code={code}",
                        "warning" if code != 0 else "info")
 
@@ -148,9 +171,14 @@ class Application:
 
     def q_message(self, line):
         with self.lock:
+            self.replay_cursor = self.replay_time()
             if "CHRONOFLOW_BUNDLE_READY" in line:
                 self.q_state = "bootstrap"
-            elif "CHRONOFLOW_REPLAY_STARTED" in line or "CHRONOFLOW_RESUMED" in line:
+            elif "CHRONOFLOW_REPLAY_STARTED" in line:
+                fields = dict(re.findall(r"(\w+)=([^\s]+)", line))
+                self.replay_offset = int(fields["offset_ns"])
+                self.replay_anchor = int(fields.get("anchor_monotonic_ns", time.monotonic_ns() + 100000000))
+                self.market_after = time.time_ns()
                 self.q_state = "running"
             elif "CHRONOFLOW_PAUSED" in line or "CHRONOFLOW_RECOVERY_WAIT" in line:
                 self.q_state = "waiting"
@@ -158,12 +186,33 @@ class Application:
                 self.q_state = "complete"
             elif "CHRONOFLOW_ERROR" in line:
                 self.q_state = "error"
+            self.write_replay_control()
             if "CHRONOFLOW_RECOVERY_POINT" in line:
                 fields = dict(re.findall(r"(\w+)=([^\s]+)", line))
                 asset = self.assets.get(fields.get("shard"))
                 if asset is not None:
                     asset["recovery"] = {"input": fields.get("input", "0"),
                                          "source_time_ns": fields.get("source_time_ns", "0")}
+
+    def replay_time(self):
+        if self.q_state == "complete":
+            return self.bundle.start + self.bundle.duration
+        if self.q_state == "running" and self.replay_anchor is not None:
+            elapsed = max(0, time.monotonic_ns() - self.replay_anchor)
+            offset = min(self.bundle.duration, self.replay_offset + int(elapsed * self.speed))
+            return self.bundle.start + offset
+        return self.replay_cursor or self.bundle.start
+
+    def write_replay_control(self):
+        if not self.strategy:
+            return
+        path = self.strategy.directory / "replay.control"
+        temporary = path.with_suffix(".tmp")
+        enabled = (self.q_state == "running" and self.speed == 1 and not self.closing.is_set()
+                   and self.replay_time() < self.bundle.start + self.bundle.duration)
+        temporary.write_text(f"MIDAS_REPLAY 1 {time.time_ns()} {int(enabled)} "
+                             f"{int(self.q_state == 'complete')} {self.replay_time()} {self.market_after}\n")
+        os.replace(temporary, path)
 
     def stop_process(self, name, crash=False):
         with self.lock:
@@ -246,6 +295,14 @@ class Application:
         else:
             self.new_config()
         self.metadata = json.loads((self.session / "session.json").read_text())
+        self.strategy = StrategySession(self.session, ROOT)
+        self.replay_anchor = None
+        self.replay_offset = 0
+        self.replay_cursor = self.bundle.start
+        self.market_after = 0
+        self.write_replay_control()
+        if self.strategy.profile:
+            self.speed = 1
         config_dir = self.session / "config"
         args = SimpleNamespace(
             config=config_dir / "exchange.conf", market_config=config_dir / "publisher.conf",
@@ -320,6 +377,12 @@ class Application:
                 pass  # Keep the last snapshot, with its original age visibly increasing.
             with self.lock:
                 self.assets[shard].update(update)
+                if shard == "1":
+                    self.write_replay_control()
+                    # Collect reports without requiring an open browser tab.
+                    process = self.processes.get("strategy")
+                    if self.strategy:
+                        self.strategy.snapshot(bool(process and process.poll() is None))
             self.observers_stop.wait(max(0.01, 0.2 - (time.monotonic() - started)))
 
     def state(self):
@@ -337,17 +400,21 @@ class Application:
             return {"now": int(time.time() * 1000), "instance": self.instance, "dataset": self.bundle.info(),
                     "session": str(self.session), "assets": assets, "processes": processes,
                     "q": {"state": self.q_state, "speed": self.speed, "report": self.report},
+                    "strategy": self.strategy.snapshot(processes.get("strategy", {}).get("running", False))
+                                if self.strategy else None,
                     "busy": self.job, "error": self.error, "logs": list(self.logs),
                     "ports": getattr(self, "metadata", {}), "restarts": cluster_status["metrics"],
                     "transition": cluster_status.get("transition"), "closing": self.closing.is_set()}
 
-    def submit(self, action, shard=None, speed=None):
-        if action not in self.ACTIONS:
+    def submit(self, action, shard=None, speed=None, strategy=None):
+        if not isinstance(action, str) or action not in self.ACTIONS:
             raise ValueError("Unknown demo action")
         if action in {"shutdown", "crash", "recover", "restart"} and shard not in ("1", "2"):
             raise ValueError("Select BTC (1) or ETH (2)")
         if speed is not None and speed not in (0.5, 1, 2, 5):
             raise ValueError("Supported speeds: 0.5, 1, 2, 5")
+        if action == "strategy_start" and strategy is not None:
+            strategy = validate_strategy(strategy)
         if self.closing.is_set() or not self.operation.acquire(blocking=False):
             raise RuntimeError("Another operation is running")
         with self.lock:
@@ -357,7 +424,7 @@ class Application:
         def execute():
             try:
                 self.event("operator", f"ACTION_BEGIN action={action} shard={shard or 'all'}")
-                self.perform(action, shard, speed)
+                self.perform(action, shard, speed, strategy)
                 self.event("operator", f"ACTION_COMPLETE action={action} shard={shard or 'all'}", "success")
             except Exception as error:
                 with self.lock:
@@ -370,23 +437,73 @@ class Application:
 
         threading.Thread(target=execute, daemon=True, name="demo-operator").start()
 
-    def perform(self, action, shard, speed):
+    def perform(self, action, shard, speed, strategy=None):
         if action == "start":
             process = self.processes.get("chronoflow")
             if process and process.poll() is None:
                 raise RuntimeError("ChronoFlow is already running or waiting for recovery")
             if self.cluster.state.get("transition"):
                 raise RuntimeError("An unfinished promotion needs inspection before replay")
-            self.speed = speed or self.speed
+            requested_speed = speed or self.speed
+            if self.strategy.profile and requested_speed != 1:
+                raise ValueError("A strategy experiment uses 1x replay; create a new session for accelerated replay")
+            self.speed = requested_speed
             self.report = str(self.session / "reports" / f"chronoflow-{time.time_ns()}")
             self.q_state = "starting"
             self.spawn("chronoflow", [self.args.build_dir / "market_chronoflow", "--bundle", self.bundle.path,
                                      "--config", self.session / "config/exchange.conf", "--output", self.report,
                                      "--speed", self.speed, "--recovery-seconds", 3600])
         elif action == "pause":
+            with self.lock:
+                self.replay_cursor = self.replay_time()
+                if self.q_state != "complete":
+                    self.q_state = "paused"
+                self.write_replay_control()
             self.stop_process("chronoflow")
             if self.q_state != "complete":
                 self.q_state = "paused"
+            if self.processes.get("strategy") and self.processes["strategy"].poll() is None:
+                self.event("strategy", "REPLAY_PAUSED: strategy stops new decisions and cancels quotes; resume replay to continue", "warning")
+        elif action == "strategy_start":
+            process = self.processes.get("strategy")
+            if process and process.poll() is None:
+                raise RuntimeError("StrategyRunner is already running")
+            # Drain the previous run's log reader before replacing its report/state.
+            self.stop_process("strategy")
+            if self.cluster.state.get("transition"):
+                raise RuntimeError("Finish or inspect the pending engine promotion first")
+            finished = self.q_state == "complete" or sum(asset["events"] for asset in self.assets.values()) == self.bundle.info()["events"]
+            if finished and not self.strategy.profile:
+                raise RuntimeError("Replay has finished; create a new session to test a strategy during the historical flow")
+            for name in ("gateway", "publisher"):
+                if self.processes[name].poll() is not None:
+                    raise RuntimeError(f"{name} is offline")
+            environment = StrategySession.environment(self.session / "config/exchange.conf")
+            with self.lock:
+                config = self.strategy.configure(strategy)
+                previous = self.strategy.snapshot(False)["performance"]["last_valid"]
+                if previous and self.q_state != "running":
+                    self.replay_cursor = max(self.replay_cursor, previous["source_ms"] * 1000000)
+            if self.speed != 1:
+                self.perform("pause", None, None)
+                self.event("strategy", "BACKTEST_REALTIME: continuing the remaining historical flow at 1x with StrategyRunner")
+            self.speed = 1
+            with self.lock:
+                report = self.strategy.new_run()
+                if finished:
+                    self.q_state = "complete"
+                self.write_replay_control()
+            self.spawn("strategy", [self.args.build_dir / "market_strategy", "--config", config,
+                                    "--demo-session", self.session, "--output", report,
+                                    "--performance-dir", self.strategy.directory / "performance",
+                                    "--replay-control", self.strategy.directory / "replay.control"],
+                       environment=environment)
+            replay = self.processes.get("chronoflow")
+            if not finished and (replay is None or replay.poll() is not None):
+                self.perform("start", None, 1)
+        elif action == "strategy_stop":
+            if not self.stop_strategy():
+                raise RuntimeError("Strategy stopped but cancellation could not be confirmed; recover engines and resume the same account to reconcile")
         elif action == "new_session":
             self.stop_services()
             self.processes = {}
@@ -418,7 +535,21 @@ class Application:
                     raise RuntimeError("Recover the offline engine before a planned restart")
                 self.cluster.restart(shard)
 
+    def stop_strategy(self):
+        process = self.processes.get("strategy")
+        self.stop_process("strategy")
+        if not process:
+            return True
+        with self.lock:
+            status = self.strategy.snapshot(False)
+        clean = process.returncode == 0 and status["summary"] and status["summary"].get("clean_stop")
+        if not clean:
+            self.event("strategy", "ACCOUNT_ATTENTION: shutdown did not confirm cancellation; keep this session and reconcile after recovery", "error")
+        return bool(clean)
+
     def stop_services(self):
+        # Gateway and shards must remain available for the strategy's final cancellations.
+        self.stop_strategy()
         self.stop_process("chronoflow")
         self.observers_stop.set()
         for observer in self.observers:

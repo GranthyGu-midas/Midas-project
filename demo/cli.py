@@ -24,13 +24,13 @@ def main():
         if args.command == "status":
             with urlopen(control["url"] + "/api/state", timeout=3) as response:
                 state = json.load(response)
-            print(json.dumps({key: state[key] for key in ("session", "q", "busy", "error", "processes")}, indent=2))
+            print(json.dumps({key: state[key] for key in ("session", "q", "strategy", "busy", "error", "processes")}, indent=2))
             return 0
         request = Request(control["url"] + "/api/shutdown", data=b"{}", method="POST",
                           headers={"Content-Type": "application/json", "X-Demo-Token": control["token"]})
         with urlopen(request, timeout=5) as response:
-            json.load(response)
-        print("Stopping ChronoFlow and owned exchange processes; keeping data and logs…", flush=True)
+            result = json.load(response)
+        print("Stopping StrategyRunner, ChronoFlow and owned exchange processes; keeping data and logs…", flush=True)
         deadline = time.monotonic() + 120
         while path.exists() and time.monotonic() < deadline:
             if json.loads(path.read_text()).get("token") != control["token"]:
@@ -39,7 +39,7 @@ def main():
         if path.exists() and json.loads(path.read_text()).get("token") == control["token"]:
             print("Shutdown is still in progress. Check the foreground terminal.", file=sys.stderr)
             return 1
-        print(f"Stopped. Session retained: {control['session']}")
+        print(f"Stopped. Session retained: {result.get('session', control['session'])}")
         return 0
     except (URLError, OSError, ValueError) as error:
         print(f"Cannot reach demo: {error}. No unrelated process was terminated.", file=sys.stderr)
