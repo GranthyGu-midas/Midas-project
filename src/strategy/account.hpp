@@ -2,6 +2,7 @@
 
 #include "strategy/config.hpp"
 
+#include <deque>
 #include <map>
 #include <unordered_set>
 
@@ -29,6 +30,7 @@ class Account {
   const Holding& holding(const std::string& symbol) const;
   const std::map<std::string, Holding>& holdings() const;
   const std::map<OrderId, OrderState>& orders() const;
+  const std::deque<Trade>& recent_fills() const;
   Quantity capacity(const std::string& symbol, Side side, Price price,
                     OrderId exclude = 0) const;
   long double reserved_cash(OrderId exclude = 0) const;
@@ -42,6 +44,7 @@ class Account {
   std::map<std::string, Holding> holdings_;
   std::map<OrderId, OrderState> orders_;
   std::unordered_set<TradeId> trades_;
+  std::deque<Trade> recent_fills_;
   long double cash_ = 0;
   long double fees_ = 0;
 };

@@ -96,6 +96,19 @@ int main(int argc, char** argv) {
     demo::require(account.fill(historical), "History reconstruction failed");
     demo::require(account.cash() == 995 && account.trade_count() == 1, "Reconnect doubled assets");
   });
+  suite.test("Recent own fills are bounded, time ordered and rebuilt without duplicates", [] {
+    Account account(configuration());
+    for (TradeId id = 1; id <= 70; ++id)
+      account.fill(fill(id, Side::Buy, "0.001", (100 - id) * 1000000));
+    const auto& recent = account.recent_fills();
+    demo::require(recent.size() == 64 && account.trade_count() == 70, "Bounded view lost total count");
+    demo::require(recent.front().tradeId == 64 && recent.back().tradeId == 1,
+                  "Out-of-order history did not retain the newest fills");
+    demo::require(!account.fill(fill(1, Side::Buy, "0.001")), "Recent fill repeated");
+    account.reset();
+    demo::require(account.recent_fills().empty() && account.trade_count() == 0,
+                  "Reconnect retained old view before history rebuild");
+  });
   suite.test("Open orders reserve shared cash and inventory; fees are charged once", [] {
     auto config = configuration();
     config.initial_cash = 100;

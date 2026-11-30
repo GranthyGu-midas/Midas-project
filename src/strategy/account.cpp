@@ -29,6 +29,7 @@ void Account::reset() {
   }
   orders_.clear();
   trades_.clear();
+  recent_fills_.clear();
   cash_ = config_.initial_cash;
   fees_ = 0;
 }
@@ -96,6 +97,15 @@ bool Account::fill(const Trade& trade) {
   const auto fee = value * config_.fee_bps / 10000;
   cash_ += (trade.side == Side::Buy ? -value : value) - fee;
   fees_ += fee;
+  // History pages from different shards need not arrive in execution-time order.
+  const auto position = std::upper_bound(recent_fills_.begin(), recent_fills_.end(), trade,
+      [](const Trade& left, const Trade& right) {
+        return left.timestamp < right.timestamp ||
+               (left.timestamp == right.timestamp && left.tradeId < right.tradeId);
+      });
+  recent_fills_.insert(position, trade);
+  if (recent_fills_.size() > 64)
+    recent_fills_.pop_front();
   return true;
 }
 
@@ -158,6 +168,10 @@ const std::map<std::string, Holding>& Account::holdings() const {
 
 const std::map<OrderId, OrderState>& Account::orders() const {
   return orders_;
+}
+
+const std::deque<Trade>& Account::recent_fills() const {
+  return recent_fills_;
 }
 
 long double Account::cash() const {
