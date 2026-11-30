@@ -10,6 +10,11 @@ target_link_libraries(strategy_core_tests PRIVATE midas_strategy)
 target_compile_options(strategy_core_tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME strategy_core COMMAND strategy_core_tests "${CMAKE_BINARY_DIR}/strategy-core-results")
 set_tests_properties(strategy_core PROPERTIES TIMEOUT 30 LABELS "strategy;correctness")
+add_test(NAME strategy_process
+  COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/strategy/process.py"
+    "$<TARGET_FILE_DIR:market_strategy>" "${CMAKE_BINARY_DIR}/strategy-process-results")
+set_tests_properties(strategy_process PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE
+  LABELS "strategy;gateway;publisher;recovery;integration")
 add_executable(chronoflow_core_tests chronoflow/core.cpp)
 target_link_libraries(chronoflow_core_tests PRIVATE midas_chronoflow marketlab_matching_core)
 target_compile_options(chronoflow_core_tests PRIVATE -Wall -Wextra -Wpedantic)
