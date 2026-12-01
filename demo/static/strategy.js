@@ -179,7 +179,7 @@ function renderPerformance(strategy, state, disconnected) {
     : !valid ? "LAST VALID VALUATION" : strategy.running ? "MARK TO MARKET" : "FINAL SNAPSHOT";
   $("#pnl-note").textContent = performance.error || (last
     ? `基准总资产 ${money(last.initial_equity)} USD · 已含费用 ${format(last.fees)} USD · 相对初始持仓不交易 ${signed(last.net_pnl - last.hold_pnl)} USD${last.carried_trades ? " · 既有账户：曲线从本次首次观测开始，过去收益未补算" : ""}${!valid ? " · 行情或账户待确认，保留最后有效估值" : ""}`
-    : "首个有效行情建立基准；持仓按最优买卖价中点估值。净盈亏包含未实现盈亏和手续费。行情失效处曲线断开。");
+    : "首个有效行情建立基准；持仓按最优买卖价中点估值。净盈亏包含未实现盈亏和手续费。行情或账户待确认时，虚线沿用最后有效估值。");
   $("#pnl-note").title = performance.path;
   pnlChart.update(performance.points, state.dataset);
 }
