@@ -49,8 +49,15 @@ class PerformanceReader:
                                             point["equity"])
                             self.drawdown = max(self.drawdown, self.peak - point["equity"])
                             self.points.append([point["source_ms"], point["net_pnl"], point["hold_pnl"]])
-                        elif self.points and self.points[-1][1] is not None:
-                            self.points.append([point["source_ms"], None, None])
+                        elif self.points:
+                            gap = [point["source_ms"], None, None]
+                            # Preserve both ends of an unavailable interval so the
+                            # chart can carry the last mark through its full length.
+                            if (len(self.points) > 1 and self.points[-1][1] is None
+                                    and self.points[-2][1] is None):
+                                self.points[-1] = gap
+                            else:
+                                self.points.append(gap)
                         # The full CSV remains on disk. Retain extrema and gaps for a bounded chart.
                         if len(self.points) > 6000:
                             reduced = [self.points[0]]
