@@ -121,6 +121,20 @@ int main(int argc, char** argv) {
     }
     control.poll(now + 2100ms, 3100000000);
     demo::require(control.complete() && !control.enabled(), "Replay completion did not stop decisions");
+    {
+      std::ofstream output(path);
+      output << "MIDAS_REPLAY 1 " << unix_ns() << " 1 0 323456789 1000000000\n";
+    }
+    ReplayControl live(path);
+    live.poll(marketlab::runtime::Clock::now());
+    demo::require(live.enabled() && live.source_time() == 323456789,
+                  "Fresh heartbeat was rejected by the live clock check");
+    {
+      std::ofstream output(path);
+      output << "MIDAS_REPLAY 1 4100000001 1 0 423456789 1000000000\n";
+    }
+    control.poll(now + 3100ms, 4100000000);
+    demo::require(!control.enabled(), "A genuinely future heartbeat enabled decisions");
   });
   suite.test("Own fills drive inventory; history overlap is deduplicated", [] {
     const auto config = configuration();

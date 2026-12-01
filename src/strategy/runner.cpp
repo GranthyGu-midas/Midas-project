@@ -109,12 +109,11 @@ class Feed {
         }) {
   }
 
-  Observed view(std::uint16_t id) {
+  std::map<std::uint16_t, Observed> views() {
     std::lock_guard lock(mutex_);
     if (!error_.empty())
       throw std::runtime_error("Market subscriber failed: " + error_);
-    const auto found = views_.find(id);
-    return found == views_.end() ? Observed{} : found->second;
+    return views_;
   }
 
  private:
@@ -240,13 +239,17 @@ int run(const Config& config,
   try {
     for (;;) {
       gateway.tick();
+      replay.poll(Clock::now());
+      // Copy the feed before reading the clocks. A concurrent update must not
+      // appear to come from the future relative to the start of this iteration.
+      const auto observations = feed.views();
       const auto now = Clock::now();
       const auto wall_time = marketlab::orders::unix_ns();
-      replay.poll(now, wall_time);
       std::map<std::uint16_t, std::optional<Quote>> quotes;
       marks.clear();
       for (const auto& product : config.products) {
-        const auto observed = feed.view(product.id);
+        const auto found = observations.find(product.id);
+        const auto observed = found == observations.end() ? Observed{} : found->second;
         auto prices = observed.view.snapshot ? quote(*observed.view.snapshot) : std::nullopt;
         if (!fresh(observed, config, now, wall_time) ||
             (observed.view.snapshot && observed.view.snapshot->timestamp < replay.market_after()))

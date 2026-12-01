@@ -58,6 +58,9 @@ class StrategyDemo(TestDemo):
                                and abs(state["strategy"]["performance"]["last_valid"]["net_pnl"] + .06606) < .000001)
             curve = valued["strategy"]["performance"]
             assert curve["points"][0][1] == 0 and curve["last_valid"]["carried_trades"] == 0
+            continuous = self.wait(lambda state: state["strategy"]["performance"]["samples"] >= 12)
+            assert all(point[1] is not None for point in continuous["strategy"]["performance"]["points"]), (
+                "Healthy Publisher updates produced invalid PnL marks")
             baseline = Path(valued["session"]) / "strategy/performance/baseline.txt"
             baseline_bytes = baseline.read_bytes()
             self.action("pause")
