@@ -1,4 +1,5 @@
 #include "shared_data/market_data/config.hpp"
+#include "shared_data/runtime/replay_speed.hpp"
 
 #include <arpa/inet.h>
 #include <fstream>
@@ -121,7 +122,9 @@ Config load_config(const std::string& path, const std::string& source_override) 
       if (value != "0" && value != "1")
         throw std::runtime_error("multicast_loopback must be 0 or 1");
       multicast.loopback = value == "1";
-    } else if (key == "query_host")
+    } else if (key == "replay_speed_file")
+      cfg.replay_speed_file = runtime::replay_speed_path(path, value);
+    else if (key == "query_host")
       cfg.query.host = value;
     else if (key == "query_port")
       cfg.query.port = identifier(value);

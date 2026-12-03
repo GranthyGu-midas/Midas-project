@@ -1,5 +1,6 @@
 #include "shared_data/orders/config.hpp"
 #include "shared_data/orders/decimal.hpp"
+#include "shared_data/runtime/replay_speed.hpp"
 #include <arpa/inet.h>
 #include <algorithm>
 #include <fstream>
@@ -75,7 +76,9 @@ OrderConfig load_order_config(const std::string& path) {
       if (value != "direct" && value != "router")
         throw std::runtime_error("routing must be direct or router");
       c.direct = value == "direct";
-    } else if (key == "gateway_listen")
+    } else if (key == "replay_speed_file")
+      c.replay_speed_file = runtime::replay_speed_path(path, value);
+    else if (key == "gateway_listen")
       c.gateway_listen = address(f);
     else if (key == "router_listen")
       c.router_listen = address(f);

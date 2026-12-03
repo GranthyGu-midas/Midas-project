@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -59,6 +60,7 @@ struct Config {
   int mock_update_ms = 100;
   int mock_step_ms = 1000;
   std::size_t max_query_connections = 128;
+  std::filesystem::path replay_speed_file;
 };
 
 Config load_config(const std::string& path, const std::string& source_override = "");

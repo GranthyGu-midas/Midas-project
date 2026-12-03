@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,7 @@ struct OrderConfig {
   int partial_timeout_ms = 2000;
   int reconnect_ms = 200;
   bool trace = false;
+  std::filesystem::path replay_speed_file;
 };
 
 OrderConfig load_order_config(const std::string& path);
