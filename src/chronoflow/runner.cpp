@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "chronoflow/connection.hpp"
+#include "shared_data/runtime/replay_speed.hpp"
 
 namespace midas::chronoflow {
 namespace {
@@ -230,6 +231,9 @@ int run(const Bundle& bundle, const marketlab::orders::OrderConfig& config,
       !options.bootstrap_batch || options.bootstrap_batch > 8192 || options.spin_us > 1000 ||
       !options.recovery_seconds)
     throw ReplayError("Invalid ChronoFlow speed/buffering/recovery options");
+  marketlab::runtime::publish_replay_speed(config.replay_speed_file, options.speed);
+  std::cout << "CHRONOFLOW_SPEED speed=" << options.speed
+            << " file=" << config.replay_speed_file.string() << std::endl;
   std::filesystem::create_directories(options.output);
   const auto base =
       options.output / ("run-" + std::to_string(unix_ns()) + "-" + std::to_string(getpid()));

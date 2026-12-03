@@ -116,6 +116,7 @@ class Deployment:
                       f"instrument={symbol},0.01,0.00000001"]
         lines += ["request_timeout_ms=15000", "max_buffer_bytes=16777216"]
         self.config = root / "exchange.conf"
+        lines.append("replay_speed_file=replay.speed")
         self.config.write_text("\n".join(lines) + "\n")
         for connection in reserved:
             connection.close()
@@ -196,6 +197,9 @@ def exercise(binary, root, bundle, manifest, mode, speed=1, real=False, launcher
         client = helpers.Client(deployment.gateway, "Alice")
         process, log = deployment.replay(bundle, speed)
         eventually(lambda: "CHRONOFLOW_REPLAY_STARTED" in log.read_text(), timeout=120)
+        timing = (root / "replay.speed").read_text().splitlines()
+        check(timing[0] == "MIDAS_REPLAY_SPEED 1" and float(timing[-1].split()[1]) == float(speed),
+              "ChronoFlow did not publish its speed to the shared timing file")
         # The client predates Q: this round trip fails if Q replaced the Gateway's
         # router connection. A distant native order also exercises separate IDs.
         oid = client.order("BTC", 1, "1", "0.1")

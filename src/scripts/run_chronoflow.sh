@@ -27,7 +27,7 @@ Usage: run_chronoflow.sh [options]
   --config PATH           Exchange configuration (default: src/config/exchange.conf)
   --build-dir PATH        Directory containing market_chronoflow (default: build/bin)
   --log-dir PATH          Parent session directory (default: build/logs/chronoflow)
-  --speed N               Historical replay speed (default: 1)
+  --speed N               Replay/Publisher/strategy speed (default: 1; shared replay_speed_file)
   --bootstrap-batch N     Orders between initialization barriers (default: 1024)
   --spin-us N             Busy-wait tail, 0..1000 us (default: 50)
   --max-lateness-us N     Stop above this scheduling delay; 0 reports only (default: 0)

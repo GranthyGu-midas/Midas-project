@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
                "market_chronoflow --bundle PATH [options]\n"
                "  --config PATH            Exchange config with replay actor accounts\n"
                "  --output PATH            Run reports and timing/recovery CSV files\n"
-               "  --speed FACTOR           Historical clock speed; default 1\n"
+               "  --speed FACTOR           Replay/Publisher/strategy speed; default 1\n"
                "  --bootstrap-batch N      Initialization records per durable barrier; default "
                "1024\n"
                "  --spin-us N              Busy-wait tail before deadlines; default 50\n"
