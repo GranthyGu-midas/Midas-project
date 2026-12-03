@@ -1,5 +1,6 @@
 #include "shared_data/runtime/io.hpp"
 #include "strategy/feed/recovery.hpp"
+#include "shared_data/runtime/replay_speed.hpp"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
@@ -96,9 +97,9 @@ void MarketRecovery::refresh(std::uint16_t id, runtime::Deadline now) {
     next = (!s.token && now - *s.gap_since < std::chrono::milliseconds(config_.reorder_wait_ms))
                ? SyncStatus::GapWait
                : SyncStatus::Recovering;
-  else if (age >= std::chrono::milliseconds(config_.stale_after_ms))
+  else if (age >= runtime::replay_interval(std::chrono::milliseconds(config_.stale_after_ms), freshness_speed_))
     next = SyncStatus::Stale;
-  else if (age >= std::chrono::milliseconds(config_.late_after_ms))
+  else if (age >= runtime::replay_interval(std::chrono::milliseconds(config_.late_after_ms), freshness_speed_))
     next = SyncStatus::Late;
   if (next == SyncStatus::Synced)
     s.token = 0;  // UDP may finish an in-flight recovery.
@@ -315,6 +316,11 @@ void MarketRecovery::confirm_epoch(const Epoch& epoch, runtime::Deadline now) {
   }
 }
 
+void MarketRecovery::set_replay_speed(double speed) {
+  runtime::validate_replay_speed(speed);
+  freshness_speed_ = std::min(1.0, speed);
+}
+
 void MarketRecovery::tick(runtime::Deadline now) {
   for (const auto& [id, s] : states_) {
     (void)s;
@@ -327,7 +333,8 @@ bool MarketRecovery::needs_query(const State& s, std::uint16_t id, runtime::Dead
          (s.highest_seen > s.snapshot->index &&
           (!s.gap_since ||
            now - *s.gap_since >= std::chrono::milliseconds(config_.reorder_wait_ms))) ||
-         now - s.advanced >= std::chrono::milliseconds(config_.late_after_ms);
+         now - s.advanced >= runtime::replay_interval(
+             std::chrono::milliseconds(config_.late_after_ms), freshness_speed_);
 }
 
 std::optional<SnapshotRequest> MarketRecovery::next_request(runtime::Deadline now) {

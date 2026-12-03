@@ -14,9 +14,9 @@ class Imbalance final : public Strategy {
         ? context.holding.position - product.initial_position
         : 0;
     const auto last_buy = context.holding.last_buy_time;
-    const bool expired = last_buy && context.unix_time >= last_buy &&
-        (context.unix_time - last_buy) / 1000000 >=
-            static_cast<std::uint64_t>(context.config.max_hold_ms);
+    const auto age = context.holding_age.value_or(std::chrono::nanoseconds(
+        context.unix_time >= last_buy ? context.unix_time - last_buy : 0));
+    const bool expired = last_buy && age >= std::chrono::milliseconds(context.config.max_hold_ms);
     Side side = Side::Buy;
     Quantity quantity = 0;
     std::string reason;

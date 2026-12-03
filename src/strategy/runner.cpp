@@ -5,6 +5,7 @@
 #include "strategy/performance.hpp"
 #include "strategy/replay_control.hpp"
 #include "shared_data/runtime/thread.hpp"
+#include "shared_data/runtime/replay_speed.hpp"
 #include "shared_data/orders/decimal.hpp"
 
 #include <unistd.h>
@@ -123,19 +124,22 @@ class Feed {
   StopThread thread_;
 };
 
-bool fresh(const Observed& observed, const Config& config, Deadline now, Timestamp unix_time) {
+bool fresh(const Observed& observed, const Config& config, Deadline now, Timestamp unix_time,
+           double speed) {
+  // Slow replay still publishes healthy books less often. Fast replay never shortens
+  // the wall-time network failure budget.
+  const auto limit = replay_interval(std::chrono::milliseconds(config.stale_ms), std::min(1.0, speed));
   if (observed.view.status != marketlab::md::SyncStatus::Synced || !observed.view.snapshot ||
-      now - observed.advanced >= std::chrono::milliseconds(config.stale_ms))
+      now - observed.advanced >= limit)
     return false;
   const auto stamp = observed.view.snapshot->timestamp;
   // Publisher timestamps are wall time; local monotonic age also guards clock changes.
-  return stamp <= unix_time && (unix_time - stamp) / 1000000 <
-      static_cast<std::uint64_t>(config.stale_ms);
+  return stamp <= unix_time && unix_time - stamp < static_cast<std::uint64_t>(limit.count());
 }
 
 std::string summary(const Config& config, const Account& account, bool ready,
                     bool clean, std::uint64_t reconnects, const ReplayControl& replay,
-                    const PerformanceValue& performance) {
+                    const PerformanceValue& performance, double speed) {
   std::ostringstream out;
   out << std::setprecision(18)
       << "{\"strategy\":" << json(config.strategy) << ",\"user\":" << json(config.user)
@@ -146,6 +150,7 @@ std::string summary(const Config& config, const Account& account, bool ready,
       << ",\"reserved_cash\":" << account.reserved_cash()
       << ",\"replay_enabled\":" << (replay.enabled() ? "true" : "false")
       << ",\"source_ms\":" << replay.source_time() / 1000000
+      << ",\"replay_speed\":" << speed
       << ",\"performance\":{\"initialized\":" << (performance.initialized ? "true" : "false")
       << ",\"valid\":" << (performance.valid ? "true" : "false")
       << ",\"initial_equity\":" << performance.initial_equity
@@ -219,6 +224,7 @@ int run(const Config& config,
   });
   Feed feed(market);
   ReplayControl replay(options.replay_control);
+  ReplaySpeed speed(market.replay_speed_file);
   Performance performance(config, options.performance_directory);
   std::map<std::string, long double> marks;
   std::map<std::string, std::unique_ptr<Strategy>> strategies;
@@ -226,6 +232,8 @@ int run(const Config& config,
   for (const auto& product : config.products)
     strategies.emplace(product.symbol, make_strategy(config.strategy));
   const auto started = Clock::now();
+  const auto business_start = marketlab::orders::unix_ns();
+  Deadline business_now{};
   auto report_at = started;
   Deadline stop_deadline{};
   bool stopping = false;
@@ -245,13 +253,16 @@ int run(const Config& config,
       const auto observations = feed.views();
       const auto now = Clock::now();
       const auto wall_time = marketlab::orders::unix_ns();
+      if (speed.refresh(now))
+        log.write("REPLAY_SPEED", "speed=" + std::to_string(speed.value()));
+      business_now = std::max(business_now, Deadline(speed.elapsed(business_start, wall_time)));
       std::map<std::uint16_t, std::optional<Quote>> quotes;
       marks.clear();
       for (const auto& product : config.products) {
         const auto found = observations.find(product.id);
         const auto observed = found == observations.end() ? Observed{} : found->second;
         auto prices = observed.view.snapshot ? quote(*observed.view.snapshot) : std::nullopt;
-        if (!fresh(observed, config, now, wall_time) ||
+        if (!fresh(observed, config, now, wall_time, speed.value()) ||
             (observed.view.snapshot && observed.view.snapshot->timestamp < replay.market_after()))
           prices.reset();
         quotes[product.id] = prices;
@@ -260,7 +271,8 @@ int run(const Config& config,
                                  (2 * static_cast<long double>(decimal_scale));
       }
       performance.update(account, marks, gateway.ready() &&
-                         (replay.enabled() || performance.value().initialized), wall_time, replay.source_time());
+                         (replay.enabled() || performance.value().initialized), wall_time,
+                         replay.source_time(), false, speed.value());
       if (!stopping && (stop.load() || replay.complete() ||
           (options.duration_seconds && now - started >= std::chrono::seconds(options.duration_seconds)))) {
         stopping = true;
@@ -308,7 +320,8 @@ int run(const Config& config,
           if (!action && tradable && !account.has_ioc(product.symbol)) {
             const auto& holding = account.holding(product.symbol);
             action = strategies.at(product.symbol)->decide(
-                {config, holding, account, *prices, now, wall_time});
+                {config, holding, account, *prices, business_now, wall_time,
+                 speed.elapsed(holding.last_buy_time, wall_time)});
           }
           if (!action)
             continue;
@@ -326,12 +339,12 @@ int run(const Config& config,
       }
       if (now >= report_at) {
         const auto text = summary(config, account, gateway.ready(), false, gateway.reconnects(),
-                                  replay, performance.value());
+                                  replay, performance.value(), speed.value());
         log.write("ACCOUNT", text);
         save_summary(options.output, text);
         report_at = now + std::chrono::seconds(1);
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      std::this_thread::sleep_for(replay_interval(std::chrono::milliseconds(5), speed.value()));
     }
   } catch (const std::exception& error) {
     failed = true;
@@ -340,7 +353,7 @@ int run(const Config& config,
   performance.update(account, marks, gateway.ready() && performance.value().valid,
                      marketlab::orders::unix_ns(), replay.source_time(), true);
   const auto text = summary(config, account, gateway.ready(), clean, gateway.reconnects(),
-                            replay, performance.value());
+                            replay, performance.value(), speed.value());
   save_summary(options.output, text);
   log.write(clean ? "STOPPED" : "UNCLEAN_STOP",
       clean ? "All known working orders canceled; positions retained; " + text :

@@ -2,12 +2,15 @@
 #include "strategy/performance.hpp"
 #include "strategy/replay_control.hpp"
 #include "strategy/strategies/strategy.hpp"
+#include "strategy/feed/recovery.hpp"
 #include "shared_data/orders/decimal.hpp"
 #include "shared_data/orders/engine_link.hpp"
+#include "shared_data/runtime/replay_speed.hpp"
 #include "harness.hpp"
 
 #include <cmath>
 #include <fstream>
+#include <limits>
 
 namespace {
 using namespace midas::strategy;
@@ -73,6 +76,97 @@ Context context(const Config& config, const Account& account, int elapsed_ms, do
 int main(int argc, char** argv) {
   demo::Suite suite(argc > 1 ? argv[1] : "/tmp/midas-strategy-core");
   const auto evidence = std::filesystem::path(argc > 1 ? argv[1] : "/tmp/midas-strategy-core");
+  suite.test("Replay speed scales business time and preserves holding age across changes", [&] {
+    using namespace marketlab::runtime;
+    demo::require(replay_interval(200ms, 5) == 40ms && replay_interval(200ms, 0.5) == 400ms &&
+                  replay_interval(200ms, 1) == 200ms, "Incorrect publication period scaling");
+    for (const double invalid : {0.0, -1.0, 0.001, 1001.0,
+                                std::numeric_limits<double>::infinity(),
+                                std::numeric_limits<double>::quiet_NaN()}) {
+      bool rejected = false;
+      try {
+        replay_interval(200ms, invalid);
+      } catch (const std::exception&) {
+        rejected = true;
+      }
+      demo::require(rejected, "Invalid replay speed accepted");
+    }
+    const auto path = evidence / ("speed-" + std::to_string(unix_ns()));
+    {
+      std::ofstream file(path);
+      file << "MIDAS_REPLAY_SPEED 1\n1000000000 5\n3000000000 0.5\n7000000000 2\n";
+    }
+    ReplaySpeed speed(path);
+    speed.refresh(Deadline{});
+    demo::require(speed.value() == 2 && speed.elapsed(2000000000, 8000000000) == 9s &&
+                  speed.elapsed(0, 8000000000) == 15s && speed.elapsed(8, 7) == 0ns,
+                  "Speed changes retroactively changed elapsed holding time");
+    ReplaySpeed restored(path);
+    restored.refresh(Deadline{});
+    demo::require(restored.elapsed(2000000000, 8000000000) == 9s,
+                  "Restart lost the speed timeline");
+    auto config = configuration();
+    config.twap_interval_ms = 1000;
+    config.decision_ms = 1000;
+    config.max_hold_ms = 1000;
+    Account account(config);
+    instruments(account);
+    for (const auto* name : {"maker", "twap"}) {
+      auto strategy = make_strategy(name);
+      auto observation = context(config, account, 0);
+      demo::require(strategy->decide(observation).has_value(), "Initial action missing");
+      observation.now = Deadline(speed.elapsed(1000000000, 1199999999));
+      demo::require(!strategy->decide(observation), "Business timer fired early");
+      observation.now = Deadline(speed.elapsed(1000000000, 1200000000));
+      demo::require(strategy->decide(observation).has_value(), "5x business timer did not accelerate");
+    }
+    account.fill(fill(1, Side::Buy, "0.1"));
+    auto observation = context(config, account, 200, 0.6);
+    observation.holding_age = speed.elapsed(1000000000, 1199999999);
+    demo::require(!make_imbalance()->decide(observation), "Holding limit fired early");
+    observation.holding_age = speed.elapsed(1000000000, 1200000000);
+    const auto exit = make_imbalance()->decide(observation);
+    demo::require(exit && exit->reason == "holding_time_limit", "Holding limit ignored replay time");
+    const auto published = evidence / ("published-speed-" + std::to_string(unix_ns()));
+    publish_replay_speed(published, 5);
+    ReplaySpeed reader(published);
+    reader.refresh(Deadline{});
+    demo::require(reader.value() == 5, "Speed publication was not readable");
+  });
+  suite.test("Slow replay extends quote freshness without scaling socket timeouts", [] {
+    using namespace marketlab;
+    md::MarketRecovery recovery({{1, "BTC"}}, {}, runtime::Deadline{});
+    recovery.set_replay_speed(0.1);
+    const md::Message snapshot{
+        md::Kind::Snapshot, {}, 1, 0, 1,
+        {{md::Side::Buy, units("99"), 1, 1}, {md::Side::Sell, units("101"), 1, 1}}};
+    recovery.udp(snapshot, runtime::Deadline{});
+    const auto request = recovery.next_request(runtime::Deadline{});
+    demo::require(request.has_value(), "Initial quote did not request epoch confirmation");
+    recovery.complete(*request, snapshot, runtime::Deadline{});
+    recovery.tick(runtime::Deadline{} + 2s);
+    demo::require(recovery.view(1).status == md::SyncStatus::Synced,
+                  "Slow Publisher cadence was mistaken for a feed outage");
+    recovery.tick(runtime::Deadline{} + 16s);
+    demo::require(recovery.view(1).status != md::SyncStatus::Synced,
+                  "Slow replay disabled feed freshness checks entirely");
+  });
+  suite.test("PnL sampling follows replay speed", [&] {
+    const auto config = configuration();
+    Account account(config);
+    instruments(account);
+    const auto directory = evidence / ("fast-performance-" + std::to_string(unix_ns()));
+    Performance performance(config, directory);
+    const std::map<std::string, long double> marks{{"BTC", 100}, {"ETH", 50}};
+    performance.update(account, marks, true, 1000000000, 0, false, 5);
+    performance.update(account, marks, true, 1039999999, 0, false, 5);
+    performance.update(account, marks, true, 1040000000, 0, false, 5);
+    std::ifstream input(directory / "equity.csv");
+    std::size_t lines = 0;
+    for (std::string line; std::getline(input, line);)
+      ++lines;
+    demo::require(lines == 3, "5x PnL sampling did not retain a 200ms replay interval");
+  });
   suite.test("PnL includes starting inventory and fees without double-counting reserved cash", [&] {
     auto config = configuration();
     config.fee_bps = 10;

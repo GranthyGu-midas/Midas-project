@@ -41,6 +41,7 @@ class MarketRecovery {
   void udp(const Message& message, runtime::Deadline now);
   void invalid(std::optional<std::uint16_t> symbol, runtime::Deadline now);
   void tick(runtime::Deadline now);
+  void set_replay_speed(double speed);
   std::optional<SnapshotRequest> next_request(runtime::Deadline now);
   bool valid(const SnapshotRequest& request) const;
   void complete(const SnapshotRequest& request, const Message& snapshot, runtime::Deadline now);
@@ -79,6 +80,7 @@ class MarketRecovery {
   };
 
   RecoveryConfig config_;
+  double freshness_speed_ = 1;
   std::map<std::uint16_t, State> states_;
   std::optional<Epoch> epoch_;
   std::set<Epoch> retired_;

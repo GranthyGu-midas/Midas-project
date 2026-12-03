@@ -22,7 +22,8 @@ class Performance {
  public:
   Performance(const Config& config, const std::filesystem::path& directory);
   void update(const Account& account, const std::map<std::string, long double>& marks,
-              bool ready, Timestamp wall_time, std::uint64_t source_time, bool force = false);
+              bool ready, Timestamp wall_time, std::uint64_t source_time, bool force = false,
+              double speed = 1);
   const PerformanceValue& value() const;
 
  private:

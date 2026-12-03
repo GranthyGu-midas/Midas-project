@@ -38,6 +38,8 @@ struct Context {
   Quote market;
   marketlab::runtime::Deadline now;
   Timestamp unix_time;
+  // Runner supplies replay-adjusted age; direct strategy tests can use wall time.
+  std::optional<std::chrono::nanoseconds> holding_age = std::nullopt;
 };
 
 class Strategy {

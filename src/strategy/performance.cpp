@@ -1,4 +1,5 @@
 #include "strategy/performance.hpp"
+#include "shared_data/runtime/replay_speed.hpp"
 #include "shared_data/orders/decimal.hpp"
 
 #include <cmath>
@@ -94,7 +95,8 @@ void Performance::save_baseline() {
 }
 
 void Performance::update(const Account& account, const std::map<std::string, long double>& marks,
-                         bool ready, Timestamp wall_time, std::uint64_t source_time, bool force) {
+                         bool ready, Timestamp wall_time, std::uint64_t source_time, bool force,
+                         double speed) {
   if (directory_.empty())
     return;
   for (const auto& product : config_.products) {
@@ -134,7 +136,8 @@ void Performance::update(const Account& account, const std::map<std::string, lon
   }
   if (!force && !changed && wall_time < next_sample_)
     return;
-  next_sample_ = wall_time + 200000000;
+  next_sample_ = wall_time + marketlab::runtime::replay_interval(
+      std::chrono::milliseconds(200), speed).count();
   curve_ << wall_time / 1000000 << ',' << source_time / 1000000 << ',' << (ready ? 1 : 0)
          << ',' << value_.initial_equity << ',' << value_.equity << ',' << value_.net_pnl
          << ',' << value_.hold_pnl << ',' << value_.fees << ',' << account.trade_count()

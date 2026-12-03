@@ -1,6 +1,7 @@
 #include "shared_data/orders/decimal.hpp"
 #include "shared_data/runtime/io.hpp"
 #include "strategy/feed/subscriber.hpp"
+#include "shared_data/runtime/replay_speed.hpp"
 #include "shared_data/runtime/availability.hpp"
 
 #include <arpa/inet.h>
@@ -242,10 +243,13 @@ void receive_market(const Config& config,
             << " reorder_wait_ms=" << config.recovery.reorder_wait_ms << '\n'
             << std::flush;
   MarketRecovery recovery(config.symbols, config.recovery, runtime::Clock::now(), std::move(emit));
+  runtime::ReplaySpeed speed(config.replay_speed_file);
   std::vector<Query> queries;
   std::size_t received = 0;
   while (!stop.load() && (!count || received < count)) {
     auto now = runtime::Clock::now();
+    if (speed.refresh(now))
+      recovery.set_replay_speed(speed.value());
     recovery.tick(now);
     // Obsolete tasks are closed, so their partial responses cannot enter a later query.
     std::erase_if(queries, [&](Query& query) {
