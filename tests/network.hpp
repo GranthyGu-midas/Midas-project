@@ -170,6 +170,8 @@ inline void write_market(const md::Config& c,const fs::path& path) {
   }
   out << "query_host=" << c.query.host << "\nquery_port=" << c.query.port << "\nmulticast_group=" << c.multicast->group.host << ',' << c.multicast->group.port
       << "\nmulticast_interface=127.0.0.1\nsnapshot_every=" << c.snapshot_every << '\n';
+  if (!c.replay_speed_file.empty())
+    out << "replay_speed_file=" << c.replay_speed_file.string() << '\n';
   require(out.good(),"Cannot write market config");
 }
 inline md::Message snapshot(const md::Endpoint& address,std::uint16_t id,marketlab::runtime::Fd* reuse=nullptr) {

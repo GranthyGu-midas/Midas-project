@@ -1,5 +1,6 @@
 #include "shared_data/runtime/thread.hpp"
 #include "shared_data/runtime/io.hpp"
+#include "shared_data/runtime/replay_speed.hpp"
 #include "sources.hpp"
 #include <random>
 using namespace demo;
@@ -124,6 +125,41 @@ void outage(const fs::path& bin,const fs::path& dir) {
   require(restored.index==0,"Recovery should restart at batch zero");
   bool unknown=false; try { snapshot(sources.config.query,65000); } catch(...) {unknown=true;} require(unknown,"Unknown symbol query accepted");
 }
+void replay_speed(const fs::path& bin, const fs::path& dir) {
+  Sources sources(dir, 2, 2);
+  sources.config.replay_speed_file = fs::absolute(dir / "replay.speed");
+  write_market(sources.config, dir / "publisher.conf");
+  auto receiver = md::join_multicast(*sources.config.multicast);
+  Child publisher;
+  publisher.launch(bin / "market_broadcast",
+                   {"publish", "--config", (dir / "publisher.conf").string()}, dir / "publisher.log");
+  publisher_ready(sources.config);
+  std::optional<md::Message> previous;
+  for (const double speed : {1.0, 5.0, 0.5, 2.0}) {
+    marketlab::runtime::publish_replay_speed(sources.config.replay_speed_file, speed);
+    std::vector<double> periods;
+    unsigned seen = 0;
+    while (periods.size() < 6) {
+      const auto message = datagram(receiver.get());
+      if (message.symbol_id != 1)
+        continue;
+      if (previous) {
+        require(message.epoch == previous->epoch && message.index == previous->index + 1,
+                "Changing speed reset the feed or lost a publication batch");
+        if (seen >= 3)
+          periods.push_back(double(message.timestamp - previous->timestamp) / 1000000);
+      }
+      previous = message;
+      ++seen;
+    }
+    std::sort(periods.begin(), periods.end());
+    const auto measured = periods[periods.size() / 2];
+    const auto expected = 200 / speed;
+    require(measured >= expected * 0.65 && measured <= expected * 1.35,
+            "Publisher did not follow replay speed: " + std::to_string(speed));
+    std::cout << "CHECK replay_speed=" << speed << " publisher_median_ms=" << measured << '\n';
+  }
+}
 }
 int main(int argc,char** argv) {
   std::signal(SIGPIPE,SIG_IGN);
@@ -136,6 +172,9 @@ int main(int argc,char** argv) {
     suite.test("P03_concurrent_query_fanout_1000products_32shards",[&]{publication(suite,bin,1000,32,3,scale);});
     suite.test("P04_concurrent_query_fanout_2000products_32shards",[&]{publication(suite,bin,2000,32,3,scale);});
     suite.test("P05_source_outage_query_pause_and_epoch_reset",[&]{outage(bin,suite.output/"outage");});
+    suite.test("P06_replay_speed_changes_without_feed_reset", [&] {
+      replay_speed(bin, suite.output / "speed");
+    });
     return suite.finish();
   } catch(const std::exception& e) { std::cerr << "FATAL " << e.what() << '\n'; return 2; }
 }

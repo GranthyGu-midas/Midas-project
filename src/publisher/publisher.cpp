@@ -3,6 +3,7 @@
 #include "shared_data/runtime/io.hpp"
 #include "publisher/publisher.hpp"
 #include "shared_data/runtime/availability.hpp"
+#include "shared_data/runtime/replay_speed.hpp"
 
 #include <algorithm>
 #include <future>
@@ -22,10 +23,26 @@ Publisher::Publisher(Config config)
 void Publisher::sample_loop(const std::atomic_bool& stop, const std::atomic_bool& cancelled) {
   std::vector<Epoch> previous_sources;
   runtime::AvailabilityNotice availability("PUBLISHER");
+  runtime::ReplaySpeed speed(config_.replay_speed_file);
+  auto period = runtime::replay_interval(publication_period, 1);
+  bool first = true;
   auto next = runtime::Clock::now();
   while (!stop.load() && !cancelled.load()) {
     const auto round_started = runtime::Clock::now();
     try {
+      const bool changed = speed.refresh(round_started);
+      if (first || changed) {
+        period = runtime::replay_interval(publication_period, speed.value());
+        next = round_started;
+        first = false;
+        runtime::Log(std::cout) << "PUBLISHER_SPEED speed=" << speed.value()
+                               << " period_ns=" << period.count() << '\n';
+      }
+      if (round_started < next) {
+        runtime::sleep_until_or_stop(
+            std::min(next, round_started + std::chrono::milliseconds(20)), stop, cancelled);
+        continue;
+      }
       const auto deadline = round_started + std::chrono::milliseconds(config_.source_timeout_ms);
       std::vector<std::future<ShardView>> pending;
       pending.reserve(sources_.size());
@@ -87,8 +104,8 @@ void Publisher::sample_loop(const std::atomic_bool& stop, const std::atomic_bool
       set_latest(batch);
       previous_sources = std::move(epochs);
       const auto retries_before = sender_.submission_retries();
-      const auto submission_deadline = std::min(round_started + publication_period,
-                                                runtime::Clock::now() + std::chrono::milliseconds(200));
+      // Transport budgets remain wall time, even when a publication round overruns.
+      const auto submission_deadline = runtime::Clock::now() + std::chrono::milliseconds(200);
       for (const auto& message : outgoing)
         sender_.send(message, submission_deadline);
       availability.recovered();
@@ -109,14 +126,13 @@ void Publisher::sample_loop(const std::atomic_bool& stop, const std::atomic_bool
       availability.unavailable(std::string("Source unavailable; publication/query paused: ") +
                                e.what());
     }
-    next += publication_period;
+    next += period;
     if (runtime::Clock::now() > next) {
       if (!availability.active())
         runtime::Log(std::cerr) << console::Label{"WARNING", console::yellow}
                        << " Publication deadline missed; no synthetic catch-up batches generated\n";
-      next = runtime::Clock::now() + publication_period;
+      next = runtime::Clock::now() + period;
     }
-    runtime::sleep_until_or_stop(next, stop, cancelled);
   }
 }
 
