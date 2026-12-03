@@ -68,6 +68,7 @@ class Application:
         self.instance = uuid.uuid4().hex
         self.q_state = "ready"
         self.speed = args.speed
+        self.publication_ms = 200
         self.report = None
         self.strategy = None
         self.replay_anchor = None
@@ -147,10 +148,15 @@ class Application:
                             level = "success"
                         elif line.startswith(("REJECTED ", "STOPPING ")):
                             level = "warning"
+                    if name == "publisher" and "PUBLISHER_SPEED " in line:
+                        period = re.search(r"period_ns=(\d+)", line)
+                        if period:
+                            with self.lock:
+                                self.publication_ms = int(period.group(1)) / 1000000
                     if name == "publisher" and "Published index=" in line:
                         index = re.search(r"Published index=(\d+)", line)
                         if index and int(index.group(1)) % 50:
-                            continue  # Full 200 ms output stays in the component log.
+                            continue  # Every publication remains in the component log.
                     self.event(name, line, level)
             process.stdout.close()
             code = process.wait()
@@ -208,7 +214,7 @@ class Application:
             return
         path = self.strategy.directory / "replay.control"
         temporary = path.with_suffix(".tmp")
-        enabled = (self.q_state == "running" and self.speed == 1 and not self.closing.is_set()
+        enabled = (self.q_state == "running" and not self.closing.is_set()
                    and self.replay_time() < self.bundle.start + self.bundle.duration)
         temporary.write_text(f"MIDAS_REPLAY 1 {time.time_ns()} {int(enabled)} "
                              f"{int(self.q_state == 'complete')} {self.replay_time()} {self.market_after}\n")
@@ -295,14 +301,22 @@ class Application:
         else:
             self.new_config()
         self.metadata = json.loads((self.session / "session.json").read_text())
+        self.speed = self.metadata.get("speed", self.speed)
+        self.publication_ms = 200
+        # Older sessions keep their engine data and gain the same isolated timing file.
+        speed_file = self.session / "replay.speed"
+        for name in ("exchange.conf", "publisher.conf"):
+            path = self.session / "config" / name
+            lines = [line for line in path.read_text().splitlines()
+                     if not line.startswith("replay_speed_file=")]
+            lines.append(f"replay_speed_file={speed_file}")
+            path.write_text("\n".join(lines) + "\n")
         self.strategy = StrategySession(self.session, ROOT)
         self.replay_anchor = None
         self.replay_offset = 0
         self.replay_cursor = self.bundle.start
         self.market_after = 0
         self.write_replay_control()
-        if self.strategy.profile:
-            self.speed = 1
         config_dir = self.session / "config"
         args = SimpleNamespace(
             config=config_dir / "exchange.conf", market_config=config_dir / "publisher.conf",
@@ -383,7 +397,7 @@ class Application:
                     process = self.processes.get("strategy")
                     if self.strategy:
                         self.strategy.snapshot(bool(process and process.poll() is None))
-            self.observers_stop.wait(max(0.01, 0.2 - (time.monotonic() - started)))
+            self.observers_stop.wait(max(0.01, 0.2 / self.speed - (time.monotonic() - started)))
 
     def state(self):
         with self.lock:
@@ -400,6 +414,7 @@ class Application:
             return {"now": int(time.time() * 1000), "instance": self.instance, "dataset": self.bundle.info(),
                     "session": str(self.session), "assets": assets, "processes": processes,
                     "q": {"state": self.q_state, "speed": self.speed, "report": self.report},
+                    "publication_ms": self.publication_ms,
                     "strategy": self.strategy.snapshot(processes.get("strategy", {}).get("running", False))
                                 if self.strategy else None,
                     "busy": self.job, "error": self.error, "logs": list(self.logs),
@@ -445,9 +460,9 @@ class Application:
             if self.cluster.state.get("transition"):
                 raise RuntimeError("An unfinished promotion needs inspection before replay")
             requested_speed = speed or self.speed
-            if self.strategy.profile and requested_speed != 1:
-                raise ValueError("A strategy experiment uses 1x replay; create a new session for accelerated replay")
             self.speed = requested_speed
+            self.metadata["speed"] = self.speed
+            atomic_json(self.session / "session.json", self.metadata)
             self.report = str(self.session / "reports" / f"chronoflow-{time.time_ns()}")
             self.q_state = "starting"
             self.spawn("chronoflow", [self.args.build_dir / "market_chronoflow", "--bundle", self.bundle.path,
@@ -484,10 +499,6 @@ class Application:
                 previous = self.strategy.snapshot(False)["performance"]["last_valid"]
                 if previous and self.q_state != "running":
                     self.replay_cursor = max(self.replay_cursor, previous["source_ms"] * 1000000)
-            if self.speed != 1:
-                self.perform("pause", None, None)
-                self.event("strategy", "BACKTEST_REALTIME: continuing the remaining historical flow at 1x with StrategyRunner")
-            self.speed = 1
             with self.lock:
                 report = self.strategy.new_run()
                 if finished:
@@ -500,7 +511,7 @@ class Application:
                        environment=environment)
             replay = self.processes.get("chronoflow")
             if not finished and (replay is None or replay.poll() is not None):
-                self.perform("start", None, 1)
+                self.perform("start", None, speed or self.speed)
         elif action == "strategy_stop":
             if not self.stop_strategy():
                 raise RuntimeError("Strategy stopped but cancellation could not be confirmed; recover engines and resume the same account to reconcile")

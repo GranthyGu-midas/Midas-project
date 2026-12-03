@@ -103,7 +103,7 @@ export function renderStrategy(state, busy, disconnected) {
   status.classList.toggle("stale", disconnected || strategy.status === "attention" || strategy.status === "reconciling");
   let notice = strategy.configured
     ? "本会话参数已固定，继续策略会重建原账户；如需更换策略或初始资金，请新建会话。停止策略会撤单并保留持仓。"
-    : "可直接启动策略回测，也可在回放途中加入。系统自动以 1× 运行，初始盘口就绪后边回放边交易，无需等历史订单导入完成。";
+    : "可直接启动策略回测，也可在回放途中加入。回放、行情发布和策略计时跟随所选倍率；暂停后可调整速度。";
   if (strategy.running && state.q.state === "bootstrap") {
     notice = "策略已连接，正在等待初始盘口及新行情；初始化完成后会自动参与历史订单流回放。";
   } else if (strategy.running && state.q.state === "paused") {

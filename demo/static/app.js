@@ -140,9 +140,9 @@ function renderAsset(asset, dataset, now, busy) {
 
   const book = asset.book;
   const age = book ? Math.max(0, now - book.timestamp_ms) : Infinity;
-  const stale = !asset.online || age > 1500 || disconnected;
+  const stale = !asset.online || age > 1500 * Math.max(1, state.publication_ms / 200) || disconnected;
   const badge = find(".feed-badge");
-  badge.textContent = !book ? "WAITING" : stale ? "STALE" : "LIVE · 200ms";
+  badge.textContent = !book ? "WAITING" : stale ? "STALE" : `LIVE · ${state.publication_ms}ms`;
   badge.classList.toggle("stale", stale);
   find(".book-age").textContent = book ? `${stale ? "STALE " : ""}${(age / 1000).toFixed(1)}s` : "等待快照";
   const bids = book?.bids || [];
@@ -240,8 +240,8 @@ function render(next) {
   $("#replay-toggle").textContent = active ? "暂停回放" : state.q.state === "ready" && !hasImported ? "开始回放" : "继续回放";
   $("#replay-toggle").disabled = busy || disconnected || state.q.state === "complete" || !!state.transition;
   $("#new-session").disabled = busy || disconnected;
-  $("#speed").disabled = active || busy || disconnected || state.strategy?.configured;
-  if (active || state.strategy?.configured) $("#speed").value = String(state.q.speed);
+  $("#speed").disabled = active || busy || disconnected;
+  if (active) $("#speed").value = String(state.q.speed);
   const events = state.assets.reduce((sum, asset) => sum + asset.events, 0);
   const bootstrap = state.assets.reduce((sum, asset) => sum + asset.bootstrap, 0);
   const trades = state.assets.reduce((sum, asset) => sum + asset.market.trade_count, 0);
@@ -265,6 +265,7 @@ function render(next) {
   else if (state.q.state === "complete") operation = "回放完成。可以检查盘口、切换图表，或点击「新会话」重新进行实验。";
   else if (state.q.state === "paused") operation = "回放已暂停。点击「继续回放」将重新握手并从已落盘位置续传。";
   $("#operation").textContent = operation;
+  $("#publication-period").textContent = `FIFO · 5 LEVELS · ${state.publication_ms} ms`;
   const observationErrors = state.assets.filter(asset => asset.online && asset.feed_error)
     .map(asset => `${asset.symbol} 观测失败：${asset.feed_error}`).join("；");
   banner("#error-banner", state.error || requestError || observationErrors);

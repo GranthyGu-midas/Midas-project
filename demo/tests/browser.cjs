@@ -44,7 +44,9 @@ async function main() {
     await page.waitForFunction(() => !document.querySelector("#strategy-start").disabled, null, { timeout: 90000 });
     await page.locator("#strategy-start").click();
     await page.waitForFunction(() => document.querySelectorAll("#strategy-orders .own-order-row").length > 0);
-    if (await page.locator("#speed").inputValue() !== "1") throw new Error("Mid-replay strategy join did not select real time");
+    if (await page.locator("#speed").inputValue() !== "5") throw new Error("Mid-replay strategy join changed the selected speed");
+    await page.waitForFunction(() => document.querySelector("#publication-period").textContent.includes("40 ms")
+      && document.querySelector('[data-shard="1"] .feed-badge').textContent === "LIVE · 40ms");
     await page.screenshot({ path: path.join(output, "replaying.png"), fullPage: true });
     await page.locator('[data-shard="1"] [data-chart="line"]').click();
     await page.locator('[data-shard="1"] .interval').selectOption("1000");
@@ -52,8 +54,11 @@ async function main() {
     await page.waitForFunction(() => document.querySelector("#q-state").textContent === "PAUSED");
     await page.waitForFunction(() => document.querySelector("#strategy-status").textContent === "WAITING FOR REPLAY"
       && document.querySelectorAll("#strategy-orders .own-order-row").length === 0);
+    if (await page.locator("#speed").isDisabled()) throw new Error("Paused strategy replay kept speed locked");
+    await page.locator("#speed").selectOption("2");
     await page.locator("#replay-toggle").click();
     await page.waitForFunction(() => document.querySelector("#q-state").textContent === "REPLAYING");
+    await page.waitForFunction(() => document.querySelector("#publication-period").textContent.includes("100 ms"));
     await page.waitForFunction(() => document.querySelector("#strategy-status").textContent === "CONNECTED");
     await page.locator('[data-shard="1"] [data-action="shutdown"]').click();
     await page.waitForFunction(() => document.querySelector('[data-shard="1"] .engine-phase').textContent === "OFFLINE");

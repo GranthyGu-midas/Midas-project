@@ -71,7 +71,14 @@ class StrategyDemo(TestDemo):
             changed = deepcopy(profile)
             changed["initial_cash"] = "123"
             self.action("strategy_start", profile=changed, expected_error="fixed")
-            self.action("start", speed=5, expected_error="1x replay")
+            self.action("start", speed=5)
+            assert self.state()["q"]["speed"] == 5
+            self.action("pause")
+            fast_session = self.state()["session"]
+            self.stop(script=True)
+            self.start()
+            assert self.state()["session"] == fast_session and self.state()["q"]["speed"] == 5
+            self.wait(lambda state: state["publication_ms"] == 40)
 
             # Crash the strategy itself after reaching its target. History prevents a second buy.
             self.action("strategy_start")
@@ -118,13 +125,18 @@ class StrategyDemo(TestDemo):
             assert final["clean_stop"] and not final["orders"] and final["reserved_cash"] == 0
             self.start()
             self.action("new_session")
-            # Joining an accelerated replay is allowed; the remaining run switches to 1x.
+            # Joining an accelerated replay retains the selected rate for every component.
             self.action("start", speed=5)
             self.wait(lambda state: 0 < self.events(state) < state["dataset"]["events"])
             self.action("strategy_start", profile=self.profile("imbalance"))
-            assert self.state()["q"]["speed"] == 1
-            self.account(lambda account: account["trades"] >= 2
-                         and Decimal(account["products"]["BTC"]["sold"]) > 0)
+            assert self.state()["q"]["speed"] == 5
+            accelerated = self.account(lambda account: account["trades"] >= 2
+                                      and account["replay_speed"] == 5
+                                      and Decimal(account["products"]["BTC"]["sold"]) > 0)
+            assert accelerated["publication_ms"] == 40
+            publisher_logs = list((Path(accelerated["session"]) / "logs").glob("publisher-*.log"))
+            assert any("PUBLISHER_SPEED speed=5 period_ns=40000000" in path.read_text()
+                       for path in publisher_logs)
             finished = self.wait(lambda state: state["q"]["state"] == "complete"
                                  and state["strategy"]["status"] == "stopped", 45)
             assert finished["strategy"]["summary"]["open_orders"] == 0
